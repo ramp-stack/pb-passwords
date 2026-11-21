@@ -12,11 +12,12 @@ Palette: charcoal #151412, espresso #23211D, butter #E9BC7B, warm white #F6ECDD.
 ## Asset map
 
 - `assets/app-icon.svg` → `icon.png`: flat peanut-butter jar vault app icon, 1024px.
-- `resources/brand`: native logo, app-icon, error, and illustrated wordmark SVGs. The wordmark uses an organic peanut-butter smear,
-  uneven knife edges and spread ridges, with dark outlined lettering for contrast.
+- `resources/brand`: native logo, app-icon, error, and illustrated wordmark SVGs.
+  The landscape wordmark places the original jar to the left of large cream
+  “Passwords” lettering, with a smaller “Peanut Butter” line above. Lettering is outlined for crisp,
+  font-independent rendering on the dark theme.
 - `resources/login-icons/peanut`: the single default login badge, SVG and 256px PNG.
 - `resources/illustrations/peanut-vault`: jar-vault empty-state artwork, SVG and PNG.
-- `resources/illustrations/generator`: toast with peanut-butter swirl, SVG and PNG.
 - `resources/illustrations/login-saved`: jar vault and checkmark, SVG and PNG.
 - `resources/illustrations/password-request`: flat envelope and peanut seal badge for request rows, SVG and 512px PNG.
 - `resources/illustrations/request-sent`: peanut-seal envelope with a confirmation badge for sent-request success pages, SVG and 512px PNG.
@@ -26,20 +27,7 @@ Palette: charcoal #151412, espresso #23211D, butter #E9BC7B, warm white #F6ECDD.
   Profile and edit use lighter strokes. `check` is the filled version of the
   `unchecked` rounded square; `checkmark` keeps a separate tick for confirmations.
 
-## Regenerate
-
-Run `python3 assets/generate-icons.py` from any directory. It writes the native
-SVG sources and exports PNGs with `resvg` (required on PATH). Regenerate the
-outlined typography with:
-
-```sh
-swift -module-cache-path /private/tmp/pb-passwords-swift-cache assets/generate-wordmark.swift
-```
-
-All final artwork is code-native SVG, rasterized for the app's image avatar
-API. The earlier built-in imagegen 3D explorations were rejected and replaced;
-they are not bundled or referenced. No image-generation prompt is needed for
-the final vector artwork.
+The app loads the finished artwork directly.
 
 Saved logins use a logo from the identified website or its fixed official brand-image
 address when available. The peanut badge is the only fallback. Requests contain only

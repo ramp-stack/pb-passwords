@@ -4,6 +4,12 @@
 <dict>
     <key>CFBundleDisplayName</key>
     <string>PB Passwords</string>
+    <key>CFBundleURLTypes</key>
+    <array><dict>
+        <key>CFBundleURLName</key><string>org.ramp.pb-passwords.invitation</string>
+        <key>CFBundleURLSchemes</key><array><string>pb-passwords</string></array>
+        <key>CFBundleTypeRole</key><string>Viewer</string>
+    </dict></array>
     <key>NSCameraUsageDescription</key>
     <string>Scan a Peanut Butter Name QR code to share a login.</string>
 </dict>

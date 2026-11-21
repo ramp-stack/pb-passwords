@@ -6,15 +6,15 @@ default-run = "peanut-butter-passwords"
 description = "A simple password list and generator built with CHK and AIR"
 
 [dependencies]
-ramp = {package = "ramp2", version = "3.0.4"}
-chk = {version = "2.0.0", git = "https://github.com/ramp-stack/chk", rev = "2da2ba12e6973c17ffa7d8e70dc218d342552fdf"}
+ramp = { package = "ramp2", path = "../ramp" }
+chk = { features = ["pelican_ui"], path = "../chk" }
 
 include_dir = "0.7.4"
 serde = { version = "1", features = ["derive"] }
 rand = "0.8"
 zeroize = { version = "1.8", features = ["derive"] }
-prism = { package = "prism2", version = "3.1.0" }
 uuid = { version = "1.16", features = ["v4"] }
+tokio = { version = "1", default-features = false, features = ["sync"] }
 url = "2.5"
 ureq = { version = "2.12.1", default-features = false, features = ["tls"] }
 
@@ -23,19 +23,17 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSDictionary"] }
 objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "UIApplication", "UIResponder", "block2"] }
 
-[dev-dependencies]
-serde_json = "1"
-media = { package = "media2", version = "0.1.1" }
-
 [lib]
 name="main"
 crate-type=["staticlib", "cdylib", "rlib"]
 
-[profile.dev]
-debug = 0
-incremental = false
+[[bin]]
+name = "peanut-butter-passwords"
+path = "src/lib.rs"
+test = false
+bench = false
 
-[profile.test]
+[profile.dev]
 debug = 0
 incremental = false
 
@@ -69,21 +67,23 @@ team = "RYYG6X8WK7"
 bundle_id = "org.ramp.pickle-passwords"
 minimum_os = "17.0"
 info_plist = "ios/Info.plist"
+entitlements = "PBPasswords.entitlements"
 resources = ["ios/PeanutButterPasswordsLaunchScreen.storyboard", "ios/PeanutButterPasswordsLaunchMark.png"]
-build_number = "2"
+build_number = "3"
 
 [package.metadata.piston.notifications]
 enabled = true
 
-[package.metadata.piston.notifications.ios.development]
+[package.metadata.piston.notifications.ios.production]
 team = "RYYG6X8WK7"
 topic = "org.ramp.pickle-passwords"
 identity = "023c8a09189d12e0755e224a9e8a6af15b21186758aef12e65b0231757dd3bdee0"
-application = "bea04c3adcb8c588b113f5fdf7a48b556f6ca07a871d08992ec4cfcb7ec5da02"
+application = "2a02f68ff8918e0069113569880fcd936ae6d2af234ee640900a2f4ea7135331"
 
 [package.metadata.piston.macos]
 team = "RYYG6X8WK7"
 info_plist = "macos/Info.plist"
+entitlements = "PBPasswords.entitlements"
 
 [package.metadata.piston.developer]
 team = "RYYG6X8WK7"
@@ -92,5 +92,5 @@ identity = "023c8a09189d12e0755e224a9e8a6af15b21186758aef12e65b0231757dd3bdee0"
 [package.metadata.piston.testflight]
 app_id = "6829482410"
 version = "0.1.0"
-build_number = "2"
+build_number = "3"
 state = "complete"
