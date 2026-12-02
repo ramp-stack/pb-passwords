@@ -11,7 +11,9 @@ Palette: charcoal #151412, espresso #23211D, butter #E9BC7B, warm white #F6ECDD.
 
 ## Asset map
 
-- `assets/app-icon.svg` → `icon.png`: flat peanut-butter jar vault app icon, 1024px.
+- `assets/app-icon.svg` → `icon.png`: flat peanut-butter jar vault on a black background, 1024px.
+  The vector app icon has rounded corners. The iOS source stays opaque so the system
+  applies its native corner mask; render it with `resvg -w 1024 --background black assets/app-icon.svg icon.png`.
 - `resources/brand`: native logo, app-icon, error, and illustrated wordmark SVGs.
   The landscape wordmark places the original jar to the left of large cream
   “Passwords” lettering, with a smaller “Peanut Butter” line above. Lettering is outlined for crisp,

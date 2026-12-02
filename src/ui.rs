@@ -1,8 +1,10 @@
+use chk::design_system::AvatarValue;
 use chk::profiles::Profile;
 use chk::{
     Action, ActionItem, AvatarContent, AvatarIconStyle, Bumper, Context, Display, Flow, Form,
-    FormAction, FormComplete, FormItem, FormValidState, FormValues, Icons, Item, ListItem, Offset,
-    Page, PageType, Review, Root, RootInfo, Selector, Theme, ContractWatch, Invitations, ListWatch,
+    FormAction, FormComplete, FormItem, FormValidState, FormValues, Icons, Item, ListItem, Number,
+    Offset, Page, PageType, Review, Root, RootInfo, Selector, Theme, ContractWatch, Invitations,
+    ListWatch, Watcher,
 };
 use ramp::prism::air::{Instance, Name};
 use uuid::Uuid;
@@ -35,12 +37,43 @@ impl PasswordsApp {
         }
     }
     pub fn roots(&self, ctx: &mut Context, theme: &Theme) -> Vec<RootInfo> {
+        let requests_badge = self.requests_badge(ctx);
+        let mut profile = Root::profile(ctx, &chk::ContactInvitations::default());
+        let Page::Static(page) = &mut profile.0 else {unreachable!()};
+        let PageType::Edit {display, ..} = page.as_mut() else {unreachable!()};
+        *display = vec![PasswordsApp::name_item(self.name)];
+        let avatar = AvatarValue::watch(Profile::me(ctx), async |profile| {profile.next().await;},
+            |profile| profile.pending().avatar.clone());
         vec![
-            RootInfo::icon(ctx, theme, Icons::Credential, "Passwords", Root::custom(self.home())),
-            RootInfo::icon(ctx, theme, Icons::Group, "Contacts", Root::custom(self.contacts())),
-            RootInfo::icon(ctx, theme, Icons::Send, "Requests", Root::custom(self.requests_page())),
+            RootInfo::icon(ctx, theme, Icons::Credential, "Passwords", Root::custom(self.home()), 0.0),
+            RootInfo::icon(ctx, theme, Icons::Group, "Contacts", Root::custom(self.contacts()), 0.0),
+            RootInfo::icon(
+                ctx, theme, Icons::Send, "Requests", Root::custom(self.requests_page()), requests_badge,
+            ),
+            RootInfo::avatar(ctx, theme, avatar, "Profile", profile, 0.0),
         ]
     }
+
+    pub fn requests_badge(&self, ctx: &Context) -> Number {
+        let me = self.name;
+        Number::watch((
+            ListWatch::new(ctx.air.instances::<LoginRequest>()),
+            ListWatch::new(ctx.air.instances::<LoginTransfer>()),
+            ListWatch::new(ctx.air.instances::<PasswordInvitation>()),
+        ), async |watchers| {watchers.next().await;}, move |watchers, _| {
+            let requests = watchers.0.snapshot().iter().filter(|instance| {
+                instance.confirmed().is_some_and(|request| request.needs_attention(me))
+            }).count();
+            let transfers = watchers.1.snapshot().iter().filter(|instance| {
+                instance.confirmed().is_some_and(|transfer| transfer.needs_attention(me))
+            }).count();
+            let invitations = watchers.2.snapshot().iter().filter(|instance| {
+                instance.confirmed().is_some_and(|invitation| invitation.needs_attention(me))
+            }).count();
+            (requests + transfers + invitations) as f64
+        })
+    }
+
     pub fn invitations(&self) -> Invitations<InvitationLink> {
         let app = self.clone();
         Invitations::new(PasswordsApp::invitation_url, PasswordsApp::parse_invitation,
@@ -207,7 +240,7 @@ impl PasswordsApp {
             let add = app.clone();
             PageType::root("Contacts", vec![], vec![Display::list(
                 None, rows, Some("Add a contact or share a login to get started."),
-            )], Some((Icons::QrCode, Action::flow(Flow(vec![Self::name_page(app.name)])))),
+            )], None,
                 Some(("Add contact".into(), Action::deferred_flow(move |_, theme| {
                     add.add_contact(theme)
                 }))), None)
@@ -267,9 +300,9 @@ impl PasswordsApp {
     }
     fn contact(&self, name: Name) -> Page {
         let app = self.clone();
-        Page::watching(ListWatch::<Profile>::default(), move |ctx: &mut Context, _: &Theme, _| {
+        Page::watching(ListWatch::<Profile>::default(), move |ctx: &mut Context, theme: &Theme, _| {
             let profile = Profile::from_name(ctx, name);
-            let mut page = Profile::profile_view(&chk::ContactInvitations::default(), ctx, profile);
+            let mut page = Profile::profile_view(&chk::ContactInvitations::default(), ctx, theme, profile);
             let (share, request) = (app.clone(), app.clone());
             let actions = vec![
                 ActionItem::new(Action::deferred_flow(move |ctx, theme| {
@@ -435,11 +468,10 @@ impl PasswordsApp {
             move |_: &mut Context, theme: &Theme, (requests, transfers, profiles, invitations)| {
                 let received = transfers.into_iter().filter_map(|instance| {
                     let transfer = instance.confirmed()?;
-                    (transfer.recipient == app.name && transfer.status == TransferStatus::Pending
-                        && transfer.validate().is_ok()).then(|| transfer.entry.row(
-                            Self::login_avatar(theme),
-                            Some(Action::flow(Flow(vec![app.incoming(instance.clone())]))),
-                        ))
+                    transfer.needs_attention(app.name).then(|| transfer.entry.row(
+                        PasswordsApp::login_avatar(theme),
+                        Some(Action::flow(Flow(vec![app.incoming(instance.clone())]))),
+                    ))
                 }).collect::<Vec<_>>();
                 let (incoming, sent): (Vec<_>, Vec<_>) = requests.into_iter().filter(|instance| {
                     instance.confirmed().is_some_and(|request| {
@@ -462,8 +494,8 @@ impl PasswordsApp {
                     if invitation.validate().is_err() {return None;}
                     let sender = invitation.sender();
                     if sender == app.name {
-                        if !matches!(&*invitation, PasswordInvitation::Request {..})
-                            || invitation.answered() {return None;}
+                        if matches!(&*invitation, PasswordInvitation::Request {..})
+                            && invitation.answered() {return None;}
                     } else if invitation.status(app.name) != TransferStatus::Pending {return None;}
                     let from = if sender == app.name {"Anyone with the link".into()} else {
                         Self::contact_label(&profiles, sender)
@@ -471,20 +503,20 @@ impl PasswordsApp {
                     Some(ListItem::avatar(
                         Self::request_avatar(theme), invitation.title(), &from, None,
                         Some(Action::flow(Flow(vec![app.invitation_page(instance.clone())]))),
-                        sender != app.name, None,
+                        invitation.needs_attention(app.name), None,
                     ))
                 }).collect::<Vec<_>>();
                 if !links.is_empty() {items.push(Display::list(Some("Invitations"), links, None));}
                 if items.is_empty() {
                     items.push(Display::instructions("No requests yet.\nYou can make one below."));
                 }
+                let open = Action::flow(app.receive_link());
                 let app = app.clone();
-                PageType::root("Requests", vec![], items,
-                    Some((Icons::Link, Action::flow(app.receive_link()))), Some((
-                    "New request".into(), Action::deferred_flow(move |_, _| {
+                PageType::root("Requests", vec![], items, None, Some((
+                    "Create".into(), Action::deferred_flow(move |_, _| {
                         app.request_form(None)
                     }),
-                )), None)
+                )), Some(("Open".into(), open)))
             },
         )
     }
@@ -493,7 +525,8 @@ impl PasswordsApp {
         let mut inputs = vec![PasswordsApp::request_subject()];
         if recipient.is_none() {
             inputs.push(FormItem::enumerator("request-method", "Send request", vec![
-                ("Select contact", ""), ("Create link", ""),
+                ("Select contact", "Send a password request directly to someone in your contacts."),
+                ("Create link", "Send a link in any app. They choose what to share in PB Passwords."),
             ]));
         }
         let app = self.clone();
@@ -501,7 +534,7 @@ impl PasswordsApp {
             Box::new(move |_: &mut Context, values: &FormValues| {
                 let subject = values.text("request-subject").unwrap().trim().to_owned();
                 if recipient.is_none() && values.enumerator("request-method") == Some(1) {
-                    return FormComplete::Action(Action::flow(PasswordsApp::request_link(subject)));
+                    return FormComplete::Action(Action::flow(app.request_link(subject)));
                 }
                 let app = app.clone();
                 FormComplete::Action(Action::deferred_flow(move |ctx, theme| {
@@ -543,10 +576,23 @@ impl PasswordsApp {
                     for recipient in recipients {
                         LoginRequest::send_request(&air, recipient, subject.clone()).await?;
                     }
-                    Ok(FormComplete::Next(PasswordsApp::success("request-sent", &format!("Requested '{subject}'"))))
+                    Ok(PasswordsApp::request_complete(PasswordsApp::success(
+                        "request-sent", &format!("Requested '{subject}'"),
+                    ), recipient.is_some()))
                 })
             }),
         ))
+    }
+
+    fn request_complete(page: Page, from_contact: bool) -> FormComplete {
+        FormComplete::Return(Box::new(move |ctx: &mut Context, theme: &Theme| {
+            let mut next = FormComplete::Next(page.clone());
+            if from_contact {
+                FormComplete::Return(Box::new(move |ctx: &mut Context, theme: &Theme| {
+                    next.run(ctx, theme);
+                })).run(ctx, theme);
+            } else {next.run(ctx, theme);}
+        }))
     }
 
     fn request_rows(&self, requests: &[Instance<LoginRequest>], profiles: &[Instance<Profile>], theme: &Theme) -> Vec<ListItem> {
@@ -560,9 +606,7 @@ impl PasswordsApp {
             let incoming = request.recipient == self.name;
             let peer = if incoming {request.requester} else {request.recipient};
             let subtitle = format!("{} · {}", Self::contact_label(profiles, peer), request.status(self.name));
-            let unread = if incoming {
-                matches!(request.status, RequestStatus::Pending | RequestStatus::Accepted)
-            } else {request.status == RequestStatus::Responded && !request.response_saved};
+            let unread = request.needs_attention(self.name);
             ListItem::avatar(
                 Self::request_avatar(theme), &request.title(), &subtitle, None,
                 Some(Action::flow(Flow(vec![self.request_details(instance.clone())]))), unread, None,
@@ -686,16 +730,18 @@ impl PasswordsApp {
                 Ok(entry) => entry,
                 Err(error) => return FormComplete::Error(error).run(ctx, theme),
             };
-            let air = ctx.air.clone();
+            let (air, app) = (ctx.air.clone(), app.clone());
             FormComplete::Next(PasswordsApp::progress("Preparing link…")).run(ctx, theme);
             PasswordsApp::pending(async move {
                 let link = PasswordInvitation::share(&air, entry).await?;
-                Ok(FormComplete::Next(PasswordsApp::link_page(link)))
+                let invitation = air.instances::<PasswordInvitation>().list().remove(&link.1).unwrap();
+                Ok(FormComplete::Next(app.invitation_page(invitation)))
             }).run(ctx, theme);
         })))])
     }
-    fn request_link(subject: String) -> Flow {
+    fn request_link(&self, subject: String) -> Flow {
         let requested = subject.clone();
+        let app = self.clone();
         Flow::from_form(Form::flow(
             vec![],
             Some(Review::new("Create request link", move |_: &FormValues| vec![
@@ -703,10 +749,22 @@ impl PasswordsApp {
                 Display::instructions("Anyone with this link can reply. Passwords are sent only to you."),
             ])), None,
             Box::new(move |ctx: &mut Context, _: &FormValues| {
-                let (air, subject) = (ctx.air.clone(), subject.clone());
+                let (air, subject, app) = (ctx.air.clone(), subject.clone(), app.clone());
                 PasswordsApp::pending(async move {
-                    let link = PasswordInvitation::request(&air, subject).await?;
-                    Ok(FormComplete::Next(PasswordsApp::link_page(link)))
+                    let link = PasswordInvitation::request(&air, subject.clone()).await?;
+                    let invitation = air.instances::<PasswordInvitation>().list().remove(&link.1).unwrap();
+                    let page = Page::watching((ContractWatch::new(invitation), ListWatch::<Profile>::default()),
+                        move |_: &mut Context, _: &Theme, (invitation, profiles)| {
+                            let mut items = vec![
+                                Display::image("illustrations/request-sent", 180.0),
+                                Display::confirmation_message("Request link created"),
+                                Display::cta("Requested", Some(&subject), "", vec![]),
+                            ];
+                            items.extend(app.invitation_actions(invitation, &profiles));
+                            PageType::display("", items, None, Bumper::Done, Offset::Center)
+                        },
+                    );
+                    Ok(PasswordsApp::request_complete(page, false))
                 })
             }),
         ))
@@ -725,19 +783,11 @@ impl PasswordsApp {
         (link.0.to_string() == *sender && link.1.to_string() == *id && link.2.to_string() == *token)
             .then_some(link)
     }
-    fn link_page(link: InvitationLink) -> Page {
-        let url = PasswordsApp::invitation_url(link);
-        let qr = Page::Static(Box::new(PageType::display_qr_code("Invitation link", &url, "", true)));
-        PasswordsApp::screen("Invitation link", vec![Display::cta("Link", Some("Ready to share"), "", vec![
-            PasswordsApp::copy_action("Copy", &url),
-            ActionItem::new(Action::flow(Flow(vec![qr])), "Show QR code", Icons::QrCode),
-        ])], Bumper::custom("Share link", Action::share(&url)))
-    }
     fn receive_link(&self) -> Flow {
         let app = self.clone();
         Flow::from_form(Form::flow(
             vec![FormItem::text(
-                "invitation", Uuid::new_v4(), "Open invitation", "Invitation link",
+                "invitation", Uuid::new_v4(), "Open invitation", "Invite link",
                 Some(vec![FormAction::Paste, FormAction::ScanQRCode("Scan an invitation".into())]),
                 |_: &mut Context, value: String| {
                     if value.trim().is_empty() {FormValidState::Invalid}
@@ -762,19 +812,86 @@ impl PasswordsApp {
             }).run(ctx, theme);
         })
     }
+    fn invitation_actions(&self, invitation: Instance<PasswordInvitation>, profiles: &[Instance<Profile>]) -> Vec<Display> {
+        let url = PasswordsApp::invitation_url(invitation.pending().link(invitation.id()));
+        let names = invitation.pending().recipients().iter()
+            .map(|name| PasswordsApp::contact_label(profiles, *name)).collect::<Vec<_>>().join(", ");
+        let shared = if names.is_empty() {"Not shared with contacts yet".into()} else {format!("Shared with {names}")};
+        let qr = Page::Static(Box::new(PageType::display_qr_code("Invitation link", &url, "", true)));
+        let (app, sharing) = (self.clone(), invitation.clone());
+        vec![
+            Display::cta("Share invite", Some(&shared), "Send to contacts or share the link in another app.", vec![
+                ActionItem::new(Action::deferred_flow(move |ctx, theme| {
+                    app.share_invitation(ctx, theme, sharing.clone())
+                }), "Contacts", Icons::Group),
+                PasswordsApp::copy_action("Copy", &url),
+                ActionItem::new(Action::flow(Flow(vec![qr])), "Show QR code", Icons::QrCode),
+                ActionItem::new(Action::share(&url), "Share link", Icons::Send),
+            ]),
+            Display::cta("Delete invite", None, "", vec![ActionItem::new(
+                Action::flow(PasswordsApp::delete_invitation(invitation)), "Delete", Icons::Delete,
+            )]),
+        ]
+    }
+    fn share_invitation(&self, ctx: &mut Context, theme: &Theme, invitation: Instance<PasswordInvitation>) -> Flow {
+        let selector_id = Uuid::new_v4();
+        let actions = vec![FormAction::Custom(ActionItem::new(
+            Action::flow(self.add_share_contact(theme, selector_id)), "New contact", Icons::Add,
+        ))];
+        let (air, title) = (ctx.air.clone(), invitation.pending().title().to_owned());
+        Flow::from_form(Form::flow(
+            vec![FormItem::selection("recipients", "Share invite", Selector::new(
+                selector_id, "contact name", self.contact_items(ctx), usize::MAX, actions, false, false,
+            ))],
+            Some(Review::new("Share invite", move |values: &FormValues| {
+                let profiles = air.instances::<Profile>().list().into_values().collect::<Vec<_>>();
+                let recipients = chk::ContactInvitations::selected_recipients(
+                    values.selection("recipients").unwrap(),
+                ).unwrap();
+                let to = recipients.iter().map(|name| PasswordsApp::contact_label(&profiles, *name))
+                    .collect::<Vec<_>>().join("\n");
+                vec![Display::cta("Invite", Some(&title), "", vec![]),
+                    Display::cta("To", Some(&to), "", vec![])]
+            })), None,
+            Box::new(move |ctx: &mut Context, values: &FormValues| {
+                let recipients = chk::ContactInvitations::selected_recipients(
+                    values.selection("recipients").unwrap(),
+                ).unwrap();
+                let (air, mut invitation) = (ctx.air.clone(), invitation.clone());
+                PasswordsApp::pending(async move {
+                    PasswordInvitation::share_with(&air, &mut invitation, &recipients).await?;
+                    Ok(FormComplete::Next(PasswordsApp::success("passwords-shared", "Invite shared")))
+                })
+            }),
+        ))
+    }
+    fn delete_invitation(invitation: Instance<PasswordInvitation>) -> Flow {
+        Flow(vec![PasswordsApp::screen("Delete invite?", vec![Display::instructions(
+            "This invite will no longer work in PB Passwords. Passwords already saved will stay saved.",
+        )], Bumper::double("Delete", Action::custom(move |ctx: &mut Context, theme: &Theme| {
+            let (air, mut invitation) = (ctx.air.clone(), invitation.clone());
+            FormComplete::Next(PasswordsApp::progress("Deleting invite…")).run(ctx, theme);
+            PasswordsApp::pending(async move {
+                PasswordInvitation::delete(&air, &mut invitation).await?;
+                Ok(FormComplete::Return(Box::new(PasswordsApp::done)))
+            }).run(ctx, theme);
+        }), "Cancel", Action::None))])
+    }
     fn invitation_page(&self, invitation: Instance<PasswordInvitation>) -> Page {
         let app = self.clone();
         Page::watching((ContractWatch::new(invitation), ListWatch::<Profile>::default()),
             move |_: &mut Context, _: &Theme, (instance, profiles)| {
                 let invitation = instance.confirmed().unwrap();
+                if invitation.deleted() {
+                    return PasswordsApp::message("Invite deleted", "This invite has been deleted.");
+                }
                 let request = matches!(&*invitation, PasswordInvitation::Request {..});
                 if invitation.sender() == app.name {
-                    let url = PasswordsApp::invitation_url(invitation.link(instance.id()));
-                    return PageType::display("Invitation", vec![
+                    let mut items = vec![
                         Display::cta(if request {"Requested"} else {"Login"}, Some(invitation.title()), "", vec![]),
-                        Display::cta("To", Some("Anyone with the link"), "", vec![]),
-                    ], Some((Icons::Copy, Action::copy(&url))),
-                        Bumper::custom("Share link", Action::share(&url)), Offset::Start);
+                    ];
+                    items.extend(app.invitation_actions(instance.clone(), &profiles));
+                    return PageType::display("Invitation", items, None, Bumper::Done, Offset::Start);
                 }
                 match invitation.status(app.name) {
                     TransferStatus::Accepted => return if request {
@@ -865,14 +982,11 @@ impl PasswordsApp {
     fn done(ctx: &mut Context, theme: &Theme) {
         FormComplete::Return(Box::new(|_: &mut Context, _: &Theme| {})).run(ctx, theme);
     }
-    fn name_page(name: Name) -> Page {
-        Self::screen("AirName", vec![Self::name_item(name)], Bumper::None)
-    }
     fn name_item(name: Name) -> Display {
         let name = name.to_string();
-        let qr = Page::Static(Box::new(PageType::display_qr_code("AirName", &name, "", true)));
-        Display::cta("AirName", Some(&name), "", vec![
-            Self::copy_action("Copy", &name),
+        let qr = Page::Static(Box::new(PageType::display_qr_code("Peanut Butter Name", &name, "", true)));
+        Display::cta("Peanut Butter Name", Some(&name), "", vec![
+            PasswordsApp::copy_action("Copy", &name),
             ActionItem::new(Action::flow(Flow(vec![qr])), "Show QR code", Icons::QrCode),
         ])
     }

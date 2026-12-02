@@ -1,7 +1,7 @@
 # Peanut Butter Passwords
 
 A native password list and generator built with CHK and AIR. The app opens to
-saved logins, with Contacts and Requests tabs alongside them. The iOS display name
+saved logins, with Contacts, Requests, and Profile tabs alongside them. The iOS display name
 is **PB Passwords**.
 
 ## Source
@@ -44,8 +44,11 @@ use CHK's standard clipboard handling.
 ## Sharing and requests
 
 Add a contact by pasting or scanning their **Peanut Butter Name**. Contact pages
-reuse CHK's profile setup and add Share and Request actions. The public-name page
-has Copy and Show QR Code; the QR page's native Share action shares only that name.
+reuse CHK's profile setup and add Share and Request actions. The Profile tab uses
+CHK's standard My Profile page to edit your photo, username, and About Me, with
+your current avatar in the navigator.
+Your Peanut Butter Name has Copy and Show QR Code; the QR page's native Share
+action shares only that name.
 
 Share from a login to choose contacts, or from a contact to choose saved logins.
 Both use CHK's searchable selector and native review flow. Continue opens the
@@ -53,12 +56,29 @@ review, then Continue shares the selected copies, and the illustrated **Shared!*
 all copies. CHK disables Continue while sending. Done returns to the original contact or login.
 
 **Share Link** on the contact picker creates an invitation for that login.
-**New Request** asks for the app or website first, then offers **Select Contact**
-or **Create Link**. Both carry the entered name into their review; Back preserves
+The Requests page's **Create** bumper asks for the app or website first, then offers **Select Contact**
+or **Create Link**, with descriptions explaining direct contact requests and links
+you can send in any app. Both carry the entered name into their review; Back preserves
 it when changing the delivery method. A request started from a contact keeps that
-person selected. Each link can be copied, shown as a QR code, or shared through
-the native share sheet. Pending request links remain in Requests and can be shared
-again. The Requests header's link icon also accepts pasted or scanned invitations.
+person selected. Sending a request or creating its link ends on an illustrated
+success page. Done returns to the tab's home page without reopening the request
+form. The link-created page has Copy, Show QR Code, and native Share actions;
+creating a link does not mean it has been delivered. Active login invitations and
+pending request links remain in Requests. Their `Display::cta()` actions reopen
+the contact selector to share the same invitation with more people, or copy,
+show a QR code, and share its link through the native share sheet. Contact sharing
+queues the existing AIR invitation; it does not create a replacement invitation.
+The Share Invite CTA shows known recipient names and refreshes after sharing.
+Contact sends are recorded on the invitation; recipients who have handled its
+link also appear. Native share-sheet recipients cannot be known until they use
+the invitation. This needs the updated app to process the new share action.
+Delete opens a confirmation, removes the invitation from Requests, and disables
+opening, sharing, saving, and replying in updated PB Passwords clients. Previously
+saved passwords and AIR's encrypted history are not erased. Deletion uses the
+creator's declined status in the existing contract, without a data migration.
+The **Open** bumper accepts pasted or scanned
+invitations. Invitation networking uses Ramp’s background runtime;
+the UI waits for publication before showing success.
 
 Opening a login invitation shows Save and Decline. A request invitation shows
 Accept and Deny; Accept uses the existing password selector and review. Request
@@ -96,13 +116,15 @@ pb-passwords://invite/<sender>/<id>/<token>
 ```
 
 Both native bundles register the `pb-passwords` scheme and use
-`PBPasswords.entitlements` for `applinks:therampstack.com`. The website page still
-needs an explicit **Open PB Passwords** action that converts the fragment to the
-custom-scheme URL. Keep the payload in the fragment and out of analytics, logs,
-and query parameters; the website server must never receive login contents or tokens.
+`PBPasswords.entitlements` for `applinks:therampstack.com`. The live website page
+has an **Open PB Passwords** action that converts the fragment to the custom-scheme
+URL, plus **Copy Invitation** for opening it manually. On Mac, copy the link,
+then use **Requests → Open → Paste Clipboard** in the app. If browser clipboard
+access is unavailable, the website selects the complete link for manual copying.
+It keeps the payload out of analytics, logs, and query parameters; the
+website server never receives login contents or invitation tokens.
 
-For HTTPS links to open the installed app, merge this entry into the website's
-existing `applinks.details` array without removing other apps:
+The website's Apple association includes this entry alongside Fig Files:
 
 ```json
 {
@@ -111,11 +133,17 @@ existing `applinks.details` array without removing other apps:
 }
 ```
 
-Serve the association at `/.well-known/apple-app-site-association` as JSON without
-a redirect. The site's current CloudFront routing also needs the S3 object at
+The association is served at `/.well-known/apple-app-site-association` as JSON
+without a redirect. The site's current CloudFront routing uses the S3 object at
 `.well-known/apple-app-site-association/index.html`. Use the apex domain;
 `www.therampstack.com` currently redirects. A provisioned build with the associated
-domain entitlement is required. This app change does not publish the website.
+domain entitlement is required. The invitation page and association were published
+on November 21, 2026; Apple's CDN returns the matching PB Passwords entry.
+Test universal links by tapping an invitation from another app, such as Messages
+or Notes. Existing installations may need time to refresh their association cache;
+the website's Open action also uses the registered custom scheme. The signed local
+iOS development build includes the entitlement; the installed TestFlight build
+still needs a device-level tap check.
 
 Notifications use generic text, never credentials or requested service names.
 The current AIR transport can notify about updates to known requests; brand-new
@@ -137,6 +165,11 @@ The canonical coding guide is `../ramp/STYLE_GUIDE.md`; its compact formatting
 rules take precedence over default rustfmt output. Platform code intentionally
 stays in `logo.rs`, and the shared executable/library entrypoint stays in `lib.rs`,
 as the project's chosen exceptions.
+
+Piston supplies the iOS scene configuration for Maverick apps automatically.
+Maverick uses the local scene-capable winit fork; PB does not need its own scene
+manifest. Both pieces are required for iOS 27 startup: an absent manifest causes
+a launch crash, while an older windowing runtime leaves a blank screen.
 
 ## Assets
 

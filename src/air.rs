@@ -149,7 +149,7 @@ pub mod sharing {
     pub enum TransferStatus { Pending, Accepted, Declined }
 
     #[derive(Clone, Copy, Debug, Hash, Serialize, Deserialize)]
-    pub enum TransferAction { Accept, Decline }
+    pub enum TransferAction { Accept, Decline, Share(Name) }
 
     #[derive(Clone, Debug, Hash, Serialize, Deserialize)]
     pub struct LoginTransferInit {
@@ -196,6 +196,7 @@ pub mod sharing {
             let status = match action {
                 TransferAction::Accept => TransferStatus::Accepted,
                 TransferAction::Decline => TransferStatus::Declined,
+                TransferAction::Share(_) => return Err(TransferError::Unauthorized),
             };
             if self.status == status { return Ok(()); }
             if self.status != TransferStatus::Pending { return Err(TransferError::Closed); }
@@ -204,6 +205,11 @@ pub mod sharing {
         }
     }
     impl LoginTransfer {
+        pub fn needs_attention(&self, me: Name) -> bool {
+            self.recipient == me && self.status == TransferStatus::Pending
+                && self.validate().is_ok()
+        }
+
         pub fn validate(&self) -> Result<(), TransferError> {
             if self.sender == self.recipient || self.entry.validate().is_err() {
                 return Err(TransferError::Invalid);
@@ -380,6 +386,13 @@ pub mod requests {
         }
     }
     impl LoginRequest {
+        pub fn needs_attention(&self, me: Name) -> bool {
+            self.validate().is_ok() && !self.response_saved
+                && ((self.recipient == me
+                    && matches!(self.status, RequestStatus::Pending | RequestStatus::Accepted))
+                    || (self.requester == me && self.status == RequestStatus::Responded))
+        }
+
         pub fn validate(&self) -> Result<(), RequestError> {
             if self.requester == self.recipient
                 || Self::validate_subject(&self.subject).as_deref() != Ok(self.subject.as_str())
@@ -479,10 +492,12 @@ pub mod requests {
 
 pub mod invitations {
     use chk::Invitations;
+    use ramp::maverick_os::shared::{Key, Services};
     use ramp::prism::air::{Air, Contract, Id, Instance, Metadata, Name};
     use serde::{Deserialize, Serialize};
+    use tokio::sync::oneshot;
 
-    use std::{collections::BTreeMap, fmt};
+    use std::{collections::BTreeMap, fmt, future::Future};
 
     use crate::air::{
         requests::LoginRequest,
@@ -518,15 +533,29 @@ pub mod invitations {
             invitation
         }
         fn apply(&mut self, action: TransferAction, metadata: Metadata) -> Self::Result {
-            self.validate()?;
-            if metadata.signer == self.sender() {
+            if let TransferAction::Share(recipient) = action {
+                self.validate()?;
+                if metadata.signer != self.sender() {
+                    return Err("Only the creator can share this invite.".into());
+                }
+                match self {
+                    PasswordInvitation::Login {handled, ..}
+                    | PasswordInvitation::Request {handled, ..} => {
+                        handled.entry(recipient).or_insert(TransferStatus::Pending);
+                    }
+                }
+                return Ok(());
+            }
+            if metadata.signer == self.sender() && matches!(action, TransferAction::Accept) {
                 return Err("You cannot handle your own invitation.".into());
             }
             let status = match action {
                 TransferAction::Accept => TransferStatus::Accepted,
                 TransferAction::Decline => TransferStatus::Declined,
+                TransferAction::Share(_) => unreachable!(),
             };
             if self.status(metadata.signer) == status {return Ok(());}
+            self.validate()?;
             if self.status(metadata.signer) != TransferStatus::Pending {
                 return Err("This invitation has already been handled.".into());
             }
@@ -538,6 +567,11 @@ pub mod invitations {
         }
     }
     impl PasswordInvitation {
+        pub fn needs_attention(&self, me: Name) -> bool {
+            self.sender() != me && self.status(me) == TransferStatus::Pending
+                && self.validate().is_ok()
+        }
+
         pub fn sender(&self) -> Name {
             match self {
                 PasswordInvitation::Login {sender, ..}
@@ -572,6 +606,31 @@ pub mod invitations {
                 }
             }
         }
+        pub fn deleted(&self) -> bool {self.status(self.sender()) == TransferStatus::Declined}
+        pub fn recipients(&self) -> Vec<Name> {
+            match self {
+                PasswordInvitation::Login {handled, ..} | PasswordInvitation::Request {handled, ..} => {
+                    handled.keys().copied().filter(|name| *name != self.sender()).collect()
+                }
+            }
+        }
+        pub async fn share_with(air: &Air, invitation: &mut Instance<PasswordInvitation>, recipients: &[Name]) -> Result<(), String> {
+            let snapshot = invitation.confirmed().ok_or("This invitation is still loading.")?;
+            snapshot.validate()?;
+            if snapshot.sender() != air.me() {return Err("Only the creator can share this invite.".into());}
+            drop(snapshot);
+            for recipient in recipients {
+                invitation.share(*recipient);
+                invitation.send(TransferAction::Share(*recipient)).confirmed().await?;
+            }
+            Ok(())
+        }
+        pub async fn delete(air: &Air, invitation: &mut Instance<PasswordInvitation>) -> Result<(), String> {
+            if invitation.pending().sender() != air.me() {
+                return Err("Only the creator can delete this invite.".into());
+            }
+            invitation.send(TransferAction::Decline).confirmed().await
+        }
         pub async fn share(air: &Air, mut entry: Entry) -> Result<InvitationLink, String> {
             entry.id.clear();
             PasswordInvitation::publish(air, PasswordInvitation::Login {
@@ -585,8 +644,10 @@ pub mod invitations {
             }).await
         }
         pub async fn receive(air: Air, (sender, id, token): InvitationLink) -> Result<Instance<PasswordInvitation>, String> {
-            let mut invitation = Invitations::<InvitationLink>::receive_contract::<PasswordInvitation>(
-                air, sender, token, id,
+            let mut invitation = PasswordInvitation::transport(
+                Invitations::<InvitationLink>::receive_contract::<PasswordInvitation>(
+                    air, sender, token, id,
+                ),
             ).await;
             while invitation.confirmed().is_none() {invitation.next().await;}
             {
@@ -636,6 +697,7 @@ pub mod invitations {
             invitation.send(TransferAction::Decline).confirmed().await
         }
         pub fn validate(&self) -> Result<(), String> {
+            if self.deleted() {return Err("This invite has been deleted.".into());}
             match self {
                 PasswordInvitation::Login {entry, ..} => entry.validate(),
                 PasswordInvitation::Request {subject, ..} => {
@@ -650,8 +712,20 @@ pub mod invitations {
             invitation.validate()?;
             let invitation = air.instances::<PasswordInvitation>().create(invitation);
             let link = invitation.pending().link(invitation.id());
-            Invitations::<InvitationLink>::publish(invitation, air.me(), link.2).await;
+            PasswordInvitation::transport(
+                Invitations::<InvitationLink>::publish(invitation, air.me(), link.2),
+            ).await;
             Ok(link)
+        }
+        async fn transport<T: Send + 'static>(task: impl Future<Output = T> + Send + 'static) -> T {
+            let (mut sender, receiver) = oneshot::channel();
+            Services::spawn(Key::new::<PasswordInvitation>(&Id::random()), async move {
+                tokio::select! {
+                    _ = sender.closed() => {},
+                    result = task => {let _ = sender.send(result);}
+                }
+            });
+            receiver.await.unwrap()
         }
         fn check(&self, name: Name) -> Result<(), String> {
             self.validate()?;

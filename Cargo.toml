@@ -69,7 +69,7 @@ minimum_os = "17.0"
 info_plist = "ios/Info.plist"
 entitlements = "PBPasswords.entitlements"
 resources = ["ios/PeanutButterPasswordsLaunchScreen.storyboard", "ios/PeanutButterPasswordsLaunchMark.png"]
-build_number = "3"
+build_number = "5"
 
 [package.metadata.piston.notifications]
 enabled = true
@@ -79,6 +79,12 @@ team = "RYYG6X8WK7"
 topic = "org.ramp.pickle-passwords"
 identity = "023c8a09189d12e0755e224a9e8a6af15b21186758aef12e65b0231757dd3bdee0"
 application = "2a02f68ff8918e0069113569880fcd936ae6d2af234ee640900a2f4ea7135331"
+
+[package.metadata.piston.notifications.ios.development]
+team = "RYYG6X8WK7"
+topic = "org.ramp.pickle-passwords"
+identity = "023c8a09189d12e0755e224a9e8a6af15b21186758aef12e65b0231757dd3bdee0"
+application = "bea04c3adcb8c588b113f5fdf7a48b556f6ca07a871d08992ec4cfcb7ec5da02"
 
 [package.metadata.piston.macos]
 team = "RYYG6X8WK7"
@@ -92,5 +98,5 @@ identity = "023c8a09189d12e0755e224a9e8a6af15b21186758aef12e65b0231757dd3bdee0"
 [package.metadata.piston.testflight]
 app_id = "6829482410"
 version = "0.1.0"
-build_number = "3"
+build_number = "5"
 state = "complete"
