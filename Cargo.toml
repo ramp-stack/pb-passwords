@@ -6,32 +6,31 @@ default-run = "peanut-butter-passwords"
 description = "A simple password list and generator built with CHK and AIR"
 
 [dependencies]
-ramp = { package = "ramp2", path = "../ramp" }
-chk = { features = ["pelican_ui"], path = "../chk" }
+pelican-chk = {path = "../pelican-chk"}
 
-include_dir = "0.7.4"
 serde = { version = "1", features = ["derive"] }
 rand = "0.8"
 zeroize = { version = "1.8", features = ["derive"] }
 uuid = { version = "1.16", features = ["v4"] }
 tokio = { version = "1", default-features = false, features = ["sync"] }
 url = "2.5"
-ureq = { version = "2.12.1", default-features = false, features = ["tls"] }
+image = {version = "0.24.9", default-features = false, features = ["png", "jpeg", "ico", "webp", "gif", "bmp"]}
+ureq = {version = "2.12.1", default-features = false, features = ["tls"]}
 
-[target.'cfg(target_os = "ios")'.dependencies]
-objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSDictionary"] }
-objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "UIApplication", "UIResponder", "block2"] }
+[patch.crates-io]
+air_server = {path = "../air_server"}
+maverick_os = {path = "../maverick_os"}
+prism2 = {path = "../prism"}
+ramp2 = {path = "../ramp"}
+ramp-winit = {path = "../winit"}
+wgpu_prism = {path = "../wgpu_prism"}
+
+[patch."https://github.com/ramp-stack/pelican_ui"]
+pelican_ui = {path = "../pelican_ui"}
 
 [lib]
 name="main"
 crate-type=["staticlib", "cdylib", "rlib"]
-
-[[bin]]
-name = "peanut-butter-passwords"
-path = "src/lib.rs"
-test = false
-bench = false
 
 [profile.dev]
 debug = 0

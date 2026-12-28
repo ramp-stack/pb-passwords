@@ -1,5 +1,10 @@
 pub mod storage {
-    use ramp::prism::air::{Air, Contract, Id, Instance, Metadata, Name, Update};
+    use pelican_chk::chk::{
+        Action, Activity, Air, Context, Contract, Display, Id, Image, Instance, ListItem, Name,
+        Outcome, Visual,
+    };
+    use pelican_chk::ramp::prism::air::{Metadata, Update};
+    use rand::{rngs::OsRng, seq::SliceRandom};
     use serde::{Deserialize, Serialize};
     use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -8,28 +13,74 @@ pub mod storage {
         fmt,
     };
 
+    use crate::logo::SiteLogos;
+
     #[derive(Clone, Default, Serialize, Deserialize, Hash, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
     pub struct Entry {
         pub id: String,
         pub title: String,
         pub username: String,
         pub password: String,
-        pub url: String,
+        // AIR encodes fields by position. Keep this slot empty so Notes stays in place.
+        #[serde(rename = "url")]
+        reserved: String,
         pub notes: String,
     }
     impl Entry {
+        pub fn generate_password() -> String {
+            let words: Vec<_> = include_str!("../resources/wordlists/words.txt")
+                .split_ascii_whitespace().collect();
+            (0..6).map(|_| *words.choose(&mut OsRng).unwrap()).collect::<Vec<_>>().join(" ")
+        }
+
+        pub fn label(&self) -> &str {
+            if !self.title.trim().is_empty() {return &self.title;}
+            if !self.username.trim().is_empty() {return &self.username;}
+            "Generated Password"
+        }
+        pub fn prepare_share(&mut self) {
+            self.id.clear();
+            self.reserved.zeroize();
+        }
         pub fn size(&self) -> usize {
             self.title.len() + self.username.len() + self.password.len()
-                + self.url.len() + self.notes.len()
+                + self.reserved.len() + self.notes.len()
         }
         pub fn validate(&self) -> Result<(), String> {
-            if self.title.trim().is_empty() || self.password.is_empty() {
+            if self.password.is_empty() {
                 Err("Enter a password.".into())
             } else if self.size() > 32 * 1024 || self.title.len() > 256 {
-                Err("This entry is too long. Shorten the notes or link.".into())
+                Err("This entry is too long. Shorten the app name or notes.".into())
             } else {
                 Ok(())
             }
+        }
+
+        pub fn peanut() -> Image {
+            Image::read(include_bytes!("../resources/login-icons/peanut.png").as_slice()).unwrap()
+        }
+        pub fn row(&self, avatar: Image, action: Option<Action>) -> ListItem {
+            let subtitle = match (self.title.trim().is_empty(), self.username.trim().is_empty()) {
+                (true, true) => Some(self.password.clone()),
+                (false, false) => Some(self.username.clone()),
+                _ => None,
+            };
+            ListItem {
+                id: Id::hash(&self.id), title: self.label().into(), subtitle,
+                secondary: None, visual: Some(Visual::Image(avatar)), badge: false, flair: None, action,
+            }
+        }
+
+        pub fn fields(&self) -> [(&str, &str, usize); 4] {
+            [
+                ("Username", &self.username, 4096), ("Password", &self.password, 4096),
+                ("App/Website", &self.title, 256), ("Notes", &self.notes, 16384),
+            ]
+        }
+
+        pub fn items(&self) -> Vec<Display> {
+            self.fields().into_iter().filter(|(_, text, _)| !text.is_empty())
+                .map(|(label, text, _)| Display::data(label, text, vec![])).collect()
         }
     }
     impl fmt::Debug for Entry {
@@ -55,7 +106,9 @@ pub mod storage {
         type Result = Result<(), String>;
         fn id() -> Id { Id::hash("org.ramp.pb-passwords.passwords.v1") }
         fn init(_: (), metadata: Metadata) -> Self {
-            Self { owner: metadata.signer, records: BTreeMap::new(), deleted: BTreeSet::new() }
+            PasswordContract {
+                owner: metadata.signer, records: BTreeMap::new(), deleted: BTreeSet::new(),
+            }
         }
         fn apply(&mut self, message: PasswordAction, metadata: Metadata) -> Self::Result {
             if metadata.signer != self.owner {
@@ -77,28 +130,56 @@ pub mod storage {
             Ok(())
         }
     }
+    impl PasswordContract {
+        pub fn rows(ctx: &Context, open: Option<fn(&Context, String) -> Activity>) -> Vec<ListItem> {
+            let store = PasswordStore::new(&ctx.air());
+            let passwords = store.0.pending();
+            let mut entries: Vec<_> = passwords.records.values().collect();
+            entries.sort_by_cached_key(|entry| entry.label().to_lowercase());
+            let logos = SiteLogos::for_context(ctx);
+            let fallback = Entry::peanut();
+            entries.into_iter().map(|entry| {
+                let icon = logos.get(&entry.title).unwrap_or_else(|| fallback.clone());
+                entry.row(icon, open.map(|open| {
+                    let id = entry.id.clone();
+                    Action::run("Open", move |ctx| Ok(Outcome::Open(open(ctx, id.clone()))))
+                }))
+            }).collect()
+        }
+    }
 
     #[derive(Clone)]
     pub struct PasswordStore(Instance<PasswordContract>);
     impl PasswordStore {
         pub fn new(air: &Air) -> Self {
             let passwords = air.instances::<PasswordContract>();
-            Self(passwords.list().into_values()
+            PasswordStore(passwords.list().into_values()
                 .find(|instance| instance.pending().owner == air.me())
                 .unwrap_or_else(|| passwords.create(())))
         }
-        pub fn instance(&self) -> Instance<PasswordContract> { self.0.clone() }
-        pub fn entries(&self) -> Vec<Entry> {
-            let mut entries: Vec<_> = self.0.pending().records.values().cloned().collect();
-            entries.sort_by_key(|entry| (entry.title.to_lowercase(), entry.id.clone()));
-            entries
+        pub fn entry(&self, id: &str) -> Result<Entry, String> {
+            self.0.pending().records.get(id).cloned()
+                .ok_or_else(|| "This login no longer exists.".into())
         }
-        pub async fn save(&mut self, mut entry: Entry) -> Result<String, String> {
+        pub fn selected(&self, ids: &[Id]) -> Result<Vec<Entry>, String> {
+            let passwords = self.0.pending();
+            ids.iter().map(|id| {
+                passwords.records.values().find(|entry| Id::hash(&entry.id) == *id).cloned()
+                    .ok_or_else(|| "This login no longer exists.".into())
+            }).collect()
+        }
+        pub fn create(&mut self) -> Result<String, String> {
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            self.save(Entry {
+                id: id.clone(), title: String::new(), username: String::new(),
+                password: Entry::generate_password(), reserved: String::new(), notes: String::new(),
+            })?;
+            Ok(id)
+        }
+        pub fn save(&mut self, mut entry: Entry) -> Result<(), String> {
+            entry.reserved.zeroize();
             entry.validate()?;
-            if entry.id.is_empty() { entry.id = uuid::Uuid::new_v4().simple().to_string(); }
-            let id = entry.id.clone();
-            let receipt = self.0.send(PasswordAction::Put(entry));
-            receipt.confirmed().await.map(|()| id)
+            self.0.send(PasswordAction::Put(entry)).pending().clone()
         }
         pub async fn delete(&mut self, id: &str) -> Result<(), String> {
             let receipt = self.0.send(PasswordAction::Delete(id.into()));
@@ -106,16 +187,16 @@ pub mod storage {
         }
         // Stable IDs preserve edited or deleted imports when a save is repeated.
         pub async fn import_shared(&mut self, transfer: Id, mut entry: Entry) -> Result<(), String> {
-            let id = Self::shared_entry_id(transfer);
+            entry.reserved.zeroize();
+            let id = PasswordStore::shared_entry_id(transfer);
             let mut updates = self.0.clone();
-            loop {
+            while self.0.confirmed().is_none_or(|snapshot| {
+                !snapshot.records.contains_key(&id) && !snapshot.deleted.contains(&id)
+            }) {
                 let pending = {
                     let snapshot = self.0.pending();
                     snapshot.records.contains_key(&id) || snapshot.deleted.contains(&id)
                 };
-                if self.0.confirmed().is_some_and(|snapshot| {
-                    snapshot.records.contains_key(&id) || snapshot.deleted.contains(&id)
-                }) { return Ok(()); }
                 if pending {
                     if let Update::Confirmed(Err(error)) = updates.next().await {
                         let snapshot = self.0.pending();
@@ -128,6 +209,7 @@ pub mod storage {
                     return self.0.send(PasswordAction::Put(entry)).confirmed().await;
                 }
             }
+            Ok(())
         }
         fn shared_entry_id(transfer: Id) -> String {
             Id::hash(&("peanut-butter-passwords.received-login.v1", transfer)).to_string()[..32]
@@ -135,10 +217,13 @@ pub mod storage {
         }
     }
 }
-pub use storage::{Entry, PasswordStore};
 
 pub mod sharing {
-    use ramp::prism::air::{Air, Contract, Id, Instance, Metadata, Name};
+    use pelican_chk::chk::{
+        Action, Activity, Air, Context, Contract, Get, Id, Instance, ListItem, Name, Outcome,
+        profile::Profile,
+    };
+    use pelican_chk::ramp::prism::air::Metadata;
     use serde::{Deserialize, Serialize};
 
     use std::fmt;
@@ -163,9 +248,9 @@ pub mod sharing {
     impl fmt::Display for TransferError {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.write_str(match self {
-                Self::Unauthorized => "Only the intended recipient can save or decline this login.",
-                Self::Invalid => "This shared login is invalid.",
-                Self::Closed => "This shared login has already been handled.",
+                TransferError::Unauthorized => "Only the intended recipient can save or decline this login.",
+                TransferError::Invalid => "This shared login is invalid.",
+                TransferError::Closed => "This shared login has already been handled.",
             })
         }
     }
@@ -183,7 +268,7 @@ pub mod sharing {
         type Result = Result<(), TransferError>;
         fn id() -> Id { Id::hash("org.ramp.peanut-butter-passwords.LoginTransfer.v2") }
         fn init(init: Self::Init, metadata: Metadata) -> Self {
-            Self {
+            LoginTransfer {
                 sender: metadata.signer,
                 recipient: init.recipient,
                 entry: init.entry,
@@ -205,6 +290,27 @@ pub mod sharing {
         }
     }
     impl LoginTransfer {
+        pub fn contact_selector(ctx: &Context, add: Activity, link: Option<Activity>) -> Get {
+            let mut actions = vec![Action::open("New contact", "add_user", add)];
+            if let Some(link) = link {actions.push(Action::open("Share link", "link", link));}
+            Get::select("Contacts", Profile::selectable_contacts(ctx, &[]), 1.., actions)
+        }
+
+        pub fn rows(ctx: &Context, open: fn(&Context, Instance<LoginTransfer>) -> Activity) -> Vec<ListItem> {
+            let air = ctx.air();
+            let image = Entry::peanut();
+            air.instances::<LoginTransfer>().list().into_values().filter_map(|instance| {
+                let transfer = instance.confirmed()?;
+                if !transfer.needs_attention(air.me()) {return None;}
+                let opened = instance.clone();
+                let mut row = transfer.entry.row(image.clone(), Some(Action::run("Open", move |ctx| {
+                    Ok(Outcome::Open(open(ctx, opened.clone())))
+                })));
+                row.id = instance.id();
+                Some(row)
+            }).collect()
+        }
+
         pub fn needs_attention(&self, me: Name) -> bool {
             self.recipient == me && self.status == TransferStatus::Pending
                 && self.validate().is_ok()
@@ -223,8 +329,8 @@ pub mod sharing {
             if recipient == air.me() {
                 return Err("Choose another person’s AirName.".into());
             }
+            entry.prepare_share();
             entry.validate()?;
-            entry.id.clear();
             let mut transfer = air.instances::<LoginTransfer>().create(LoginTransferInit {
                 recipient, nonce, entry,
             });
@@ -258,14 +364,19 @@ pub mod sharing {
 }
 
 pub mod requests {
-    use ramp::prism::air::{Air, Contract, Id, Instance, Metadata, Name};
+    use pelican_chk::chk::{
+        Action, Activity, Air, Context, Contract, Get, Id, Image, Instance, ListItem, Name, Outcome,
+        Visual, profile::Profile,
+    };
+    use pelican_chk::ramp::prism::air::Metadata;
     use serde::{Deserialize, Serialize};
 
-    use std::fmt;
+    use std::{collections::BTreeSet, fmt};
 
-    use crate::air::storage::{Entry, PasswordStore};
+    use crate::air::storage::{Entry, PasswordContract, PasswordStore};
 
-    pub static MAX_RESPONSES: usize = 32;
+    pub static REQUEST_IMAGE: &[u8] = include_bytes!("../resources/illustrations/password-request.png");
+    static MAX_RESPONSES: usize = 32;
     static MAX_RESPONSE_BYTES: usize = 512 * 1024;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -305,14 +416,14 @@ pub mod requests {
     impl fmt::Display for RequestError {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.write_str(match self {
-                Self::Unauthorized => "Only the intended person can handle this request.",
-                Self::Invalid => "This password request is invalid.",
-                Self::Closed => "This request has already been handled.",
-                Self::NotAccepted => "Accept this request before choosing passwords.",
-                Self::EmptyResponse => "Choose at least one login to share.",
-                Self::TooManyResponses => "Choose up to 32 logins at a time.",
-                Self::ResponseTooLarge => "These logins are too large to send together. Choose fewer.",
-                Self::Unavailable => "This password request is not available yet.",
+                RequestError::Unauthorized => "Only the intended person can handle this request.",
+                RequestError::Invalid => "This password request is invalid.",
+                RequestError::Closed => "This request has already been handled.",
+                RequestError::NotAccepted => "Accept this request before choosing passwords.",
+                RequestError::EmptyResponse => "Choose at least one login to share.",
+                RequestError::TooManyResponses => "Choose up to 32 logins at a time.",
+                RequestError::ResponseTooLarge => "These logins are too large to send together. Choose fewer.",
+                RequestError::Unavailable => "This password request is not available yet.",
             })
         }
     }
@@ -338,7 +449,7 @@ pub mod requests {
         type Result = Result<(), RequestError>;
         fn id() -> Id { Id::hash("org.ramp.peanut-butter-passwords.LoginRequest.v2") }
         fn init(init: Self::Init, metadata: Metadata) -> Self {
-            Self {
+            LoginRequest {
                 requester: metadata.signer,
                 recipient: init.recipient,
                 subject: init.subject,
@@ -369,7 +480,7 @@ pub mod requests {
                     self.status = RequestStatus::Denied
                 }
                 RequestAction::Respond(entries) => {
-                    Self::validate_response(&entries)?;
+                    LoginRequest::validate_response(&entries)?;
                     match self.status {
                         RequestStatus::Accepted => {
                             self.responses = entries;
@@ -386,6 +497,45 @@ pub mod requests {
         }
     }
     impl LoginRequest {
+        pub fn selector(ctx: &Context) -> Get {
+            Get::select("Passwords", PasswordContract::rows(ctx, None), 1..=MAX_RESPONSES, vec![])
+        }
+
+        pub fn rows(ctx: &Context, open: fn(&Context, Instance<LoginRequest>) -> Activity) -> (Vec<ListItem>, Vec<ListItem>) {
+            let air = ctx.air();
+            let me = air.me();
+            let mut requests: Vec<_> = air.instances::<LoginRequest>().list().into_values()
+                .filter(|instance| instance.confirmed().is_some_and(|request| {
+                    request.validate().is_ok() && !request.response_saved
+                        && (request.requester == me || request.recipient == me)
+                        && !(request.recipient == me && request.status == RequestStatus::Responded)
+                })).collect();
+            requests.sort_by(|a, b| {
+                b.confirmed().unwrap().created_at.cmp(&a.confirmed().unwrap().created_at)
+                    .then_with(|| a.id().cmp(&b.id()))
+            });
+            let image = Image::read(REQUEST_IMAGE).unwrap();
+            let (mut incoming, mut sent) = (Vec::new(), Vec::new());
+            for instance in requests {
+                let request = instance.confirmed().unwrap();
+                let (peer, rows) = if request.recipient == me {
+                    (request.requester, &mut incoming)
+                } else {(request.recipient, &mut sent)};
+                let opened = instance.clone();
+                let name = Profile::username(&air, peer);
+                rows.push(ListItem {
+                    id: instance.id(), title: request.title(),
+                    subtitle: Some(format!("{name} · {}", request.status(me))),
+                    secondary: None, visual: Some(Visual::Image(image.clone())),
+                    badge: request.needs_attention(me), flair: None,
+                    action: Some(Action::run("Open", move |ctx| {
+                        Ok(Outcome::Open(open(ctx, opened.clone())))
+                    })),
+                });
+            }
+            (incoming, sent)
+        }
+
         pub fn needs_attention(&self, me: Name) -> bool {
             self.validate().is_ok() && !self.response_saved
                 && ((self.recipient == me
@@ -395,12 +545,12 @@ pub mod requests {
 
         pub fn validate(&self) -> Result<(), RequestError> {
             if self.requester == self.recipient
-                || Self::validate_subject(&self.subject).as_deref() != Ok(self.subject.as_str())
+                || LoginRequest::validate_subject(&self.subject).as_deref() != Ok(self.subject.as_str())
             {
                 return Err(RequestError::Invalid);
             }
             if self.status == RequestStatus::Responded {
-                Self::validate_response(&self.responses)?;
+                LoginRequest::validate_response(&self.responses)?;
             } else if !self.responses.is_empty() || self.response_saved {
                 return Err(RequestError::Invalid);
             }
@@ -417,7 +567,7 @@ pub mod requests {
             }
         }
         pub async fn send_request(air: &Air, recipient: Name, subject: String) -> Result<Instance<LoginRequest>, String> {
-            let subject = Self::validate_subject(&subject)?;
+            let subject = LoginRequest::validate_subject(&subject)?;
             if recipient == air.me() {
                 return Err("Choose another person’s AirName.".into());
             }
@@ -430,15 +580,15 @@ pub mod requests {
             Ok(request)
         }
         pub async fn accept(air: &Air, request: &mut Instance<LoginRequest>) -> Result<(), String> {
-            Self::act(air, request, RequestAction::Accept).await
+            LoginRequest::act(air, request, RequestAction::Accept).await
         }
         pub async fn deny(air: &Air, request: &mut Instance<LoginRequest>) -> Result<(), String> {
-            Self::act(air, request, RequestAction::Deny).await
+            LoginRequest::act(air, request, RequestAction::Deny).await
         }
         pub async fn respond(air: &Air, request: &mut Instance<LoginRequest>, mut entries: Vec<Entry>) -> Result<(), String> {
-            for entry in &mut entries { entry.id.clear(); }
-            Self::validate_response(&entries).map_err(|e| e.to_string())?;
-            Self::act(air, request, RequestAction::Respond(entries)).await
+            for entry in &mut entries {entry.prepare_share();}
+            LoginRequest::validate_response(&entries).map_err(|e| e.to_string())?;
+            LoginRequest::act(air, request, RequestAction::Respond(entries)).await
         }
         pub async fn receive_response(air: &Air, store: &mut PasswordStore, request: &mut Instance<LoginRequest>) -> Result<(), String> {
             let entries = {
@@ -454,9 +604,9 @@ pub mod requests {
                 snapshot.responses.clone()
             };
             for (index, entry) in entries.into_iter().enumerate() {
-                store.import_shared(Self::response_id(request.id(), index), entry).await?;
+                store.import_shared(LoginRequest::response_id(request.id(), index), entry).await?;
             }
-            Self::act(air, request, RequestAction::MarkReceived).await
+            LoginRequest::act(air, request, RequestAction::MarkReceived).await
         }
         pub fn validate_response(entries: &[Entry]) -> Result<(), RequestError> {
             if entries.is_empty() { return Err(RequestError::EmptyResponse); }
@@ -470,6 +620,29 @@ pub mod requests {
             }
             if total > MAX_RESPONSE_BYTES { Err(RequestError::ResponseTooLarge) } else { Ok(()) }
         }
+        fn title(&self) -> String {
+            if self.status != RequestStatus::Responded {return self.subject.clone();}
+            let mut seen = BTreeSet::new();
+            let names = self.responses.iter().map(Entry::label)
+                .filter(|name| seen.insert(*name)).collect::<Vec<_>>();
+            let mut title = names.iter().take(2).copied().collect::<Vec<_>>().join(", ");
+            if names.len() > 2 {title.push_str(&format!(" + {} more", names.len() - 2));}
+            title
+        }
+
+        fn status(&self, me: Name) -> &'static str {
+            match self.status {
+                RequestStatus::Pending if self.recipient == me => "Waiting for you",
+                RequestStatus::Pending => "Request sent",
+                RequestStatus::Accepted if self.recipient == me => "Choose passwords",
+                RequestStatus::Accepted => "Accepted",
+                RequestStatus::Denied => "Request denied",
+                RequestStatus::Responded if self.response_saved => "Logins saved",
+                RequestStatus::Responded if self.requester == me => "Logins ready to save",
+                RequestStatus::Responded => "Logins sent",
+            }
+        }
+
         async fn act(air: &Air, request: &mut Instance<LoginRequest>, action: RequestAction) -> Result<(), String> {
             {
                 let snapshot = request.confirmed()
@@ -491,19 +664,24 @@ pub mod requests {
 }
 
 pub mod invitations {
-    use chk::Invitations;
-    use ramp::maverick_os::shared::{Key, Services};
-    use ramp::prism::air::{Air, Contract, Id, Instance, Metadata, Name};
+    use pelican_chk::chk::{
+        Action, Activity, Air, Context, Contract, Id, Image, Instance, ListItem, Name, Outcome,
+        Visual, profile::Profile,
+    };
+    use pelican_chk::ramp::maverick_os::shared::{Key, Services};
+    use pelican_chk::ramp::prism::air::{ContractDelivery, Metadata};
     use serde::{Deserialize, Serialize};
     use tokio::sync::oneshot;
 
     use std::{collections::BTreeMap, fmt, future::Future};
 
     use crate::air::{
-        requests::LoginRequest,
+        requests::{LoginRequest, REQUEST_IMAGE},
         sharing::{LoginTransfer, TransferAction, TransferStatus},
         storage::{Entry, PasswordStore},
     };
+
+    static LINK_PREFIX: &str = "https://therampstack.com/pb-passwords/invite.html#invite=";
 
     pub type InvitationLink = (Name, Id, Id);
 
@@ -567,6 +745,50 @@ pub mod invitations {
         }
     }
     impl PasswordInvitation {
+        pub fn url(&self, id: Id) -> String {
+            let (sender, id, token) = self.link(id);
+            format!("{LINK_PREFIX}{sender}.{id}.{token}")
+        }
+
+        pub fn parse(value: &str) -> Option<InvitationLink> {
+            let value = value.trim();
+            let (payload, separator) = if let Some(payload) = value.strip_prefix(LINK_PREFIX) {
+                (payload, '.')
+            } else {(value.strip_prefix("pb-passwords://invite/")?, '/')};
+            let mut parts = payload.split(separator);
+            let (sender, id, token) = (parts.next()?, parts.next()?, parts.next()?);
+            let link: InvitationLink = (sender.parse().ok()?, id.parse().ok()?, token.parse().ok()?);
+            (parts.next().is_none() && link.0.to_string() == sender
+                && link.1.to_string() == id && link.2.to_string() == token).then_some(link)
+        }
+
+        pub fn rows(ctx: &Context, open: fn(&Context, Instance<PasswordInvitation>) -> Activity) -> Vec<ListItem> {
+            let air = ctx.air();
+            let me = air.me();
+            let image = Image::read(REQUEST_IMAGE).unwrap();
+            air.instances::<PasswordInvitation>().list().into_values().filter_map(|instance| {
+                let invitation = instance.confirmed()?;
+                if invitation.validate().is_err() {return None;}
+                let sender = invitation.sender();
+                if sender == me {
+                    if matches!(&*invitation, PasswordInvitation::Request {..})
+                        && invitation.answered() {return None;}
+                } else if invitation.status(me) != TransferStatus::Pending {return None;}
+                let opened = instance.clone();
+                Some(ListItem {
+                    id: instance.id(), title: invitation.title().into(),
+                    subtitle: Some(if sender == me {"Anyone with the link".into()} else {
+                        Profile::username(&air, sender)
+                    }),
+                    secondary: None, visual: Some(Visual::Image(image.clone())),
+                    badge: invitation.needs_attention(me), flair: None,
+                    action: Some(Action::run("Open", move |ctx| {
+                        Ok(Outcome::Open(open(ctx, opened.clone())))
+                    })),
+                })
+            }).collect()
+        }
+
         pub fn needs_attention(&self, me: Name) -> bool {
             self.sender() != me && self.status(me) == TransferStatus::Pending
                 && self.validate().is_ok()
@@ -578,15 +800,9 @@ pub mod invitations {
                 | PasswordInvitation::Request {sender, ..} => *sender,
             }
         }
-        pub fn link(&self, id: Id) -> InvitationLink {
-            let token = match self {
-                PasswordInvitation::Login {token, ..} | PasswordInvitation::Request {token, ..} => *token,
-            };
-            (self.sender(), id, token)
-        }
         pub fn title(&self) -> &str {
             match self {
-                PasswordInvitation::Login {entry, ..} => &entry.title,
+                PasswordInvitation::Login {entry, ..} => entry.label(),
                 PasswordInvitation::Request {subject, ..} => subject,
             }
         }
@@ -615,10 +831,11 @@ pub mod invitations {
             }
         }
         pub async fn share_with(air: &Air, invitation: &mut Instance<PasswordInvitation>, recipients: &[Name]) -> Result<(), String> {
-            let snapshot = invitation.confirmed().ok_or("This invitation is still loading.")?;
-            snapshot.validate()?;
-            if snapshot.sender() != air.me() {return Err("Only the creator can share this invite.".into());}
-            drop(snapshot);
+            {
+                let snapshot = invitation.confirmed().ok_or("This invitation is still loading.")?;
+                snapshot.validate()?;
+                if snapshot.sender() != air.me() {return Err("Only the creator can share this invite.".into());}
+            }
             for recipient in recipients {
                 invitation.share(*recipient);
                 invitation.send(TransferAction::Share(*recipient)).confirmed().await?;
@@ -631,13 +848,13 @@ pub mod invitations {
             }
             invitation.send(TransferAction::Decline).confirmed().await
         }
-        pub async fn share(air: &Air, mut entry: Entry) -> Result<InvitationLink, String> {
-            entry.id.clear();
+        pub async fn share(air: &Air, mut entry: Entry) -> Result<Instance<PasswordInvitation>, String> {
+            entry.prepare_share();
             PasswordInvitation::publish(air, PasswordInvitation::Login {
                 sender: air.me(), token: Id::random(), entry, handled: BTreeMap::new(),
             }).await
         }
-        pub async fn request(air: &Air, subject: String) -> Result<InvitationLink, String> {
+        pub async fn request(air: &Air, subject: String) -> Result<Instance<PasswordInvitation>, String> {
             let subject = LoginRequest::validate_subject(&subject)?;
             PasswordInvitation::publish(air, PasswordInvitation::Request {
                 sender: air.me(), token: Id::random(), subject, handled: BTreeMap::new(),
@@ -645,7 +862,7 @@ pub mod invitations {
         }
         pub async fn receive(air: Air, (sender, id, token): InvitationLink) -> Result<Instance<PasswordInvitation>, String> {
             let mut invitation = PasswordInvitation::transport(
-                Invitations::<InvitationLink>::receive_contract::<PasswordInvitation>(
+                ContractDelivery::receive_contract::<PasswordInvitation>(
                     air, sender, token, id,
                 ),
             ).await;
@@ -682,7 +899,7 @@ pub mod invitations {
                 if snapshot.status(air.me()) == TransferStatus::Accepted {return Ok(());}
                 snapshot.sender()
             };
-            for entry in &mut entries {entry.id.clear();}
+            for entry in &mut entries {entry.prepare_share();}
             LoginRequest::validate_response(&entries).map_err(|error| error.to_string())?;
             for entry in entries {
                 let nonce = Id::hash(&(invitation.id(), &entry));
@@ -691,9 +908,10 @@ pub mod invitations {
             invitation.send(TransferAction::Accept).confirmed().await
         }
         pub async fn decline(air: &Air, invitation: &mut Instance<PasswordInvitation>) -> Result<(), String> {
-            let snapshot = invitation.confirmed().ok_or("This invitation is still loading.")?;
-            if snapshot.sender() == air.me() {return Err("You cannot handle your own invitation.".into());}
-            drop(snapshot);
+            {
+                let snapshot = invitation.confirmed().ok_or("This invitation is still loading.")?;
+                if snapshot.sender() == air.me() {return Err("You cannot handle your own invitation.".into());}
+            }
             invitation.send(TransferAction::Decline).confirmed().await
         }
         pub fn validate(&self) -> Result<(), String> {
@@ -708,14 +926,20 @@ pub mod invitations {
                 }
             }
         }
-        async fn publish(air: &Air, invitation: PasswordInvitation) -> Result<InvitationLink, String> {
+        fn link(&self, id: Id) -> InvitationLink {
+            let token = match self {
+                PasswordInvitation::Login {token, ..} | PasswordInvitation::Request {token, ..} => *token,
+            };
+            (self.sender(), id, token)
+        }
+        async fn publish(air: &Air, invitation: PasswordInvitation) -> Result<Instance<PasswordInvitation>, String> {
             invitation.validate()?;
             let invitation = air.instances::<PasswordInvitation>().create(invitation);
-            let link = invitation.pending().link(invitation.id());
+            let (_, _, token) = invitation.pending().link(invitation.id());
             PasswordInvitation::transport(
-                Invitations::<InvitationLink>::publish(invitation, air.me(), link.2),
+                ContractDelivery::publish(invitation.clone(), air.me(), token),
             ).await;
-            Ok(link)
+            Ok(invitation)
         }
         async fn transport<T: Send + 'static>(task: impl Future<Output = T> + Send + 'static) -> T {
             let (mut sender, receiver) = oneshot::channel();
@@ -739,12 +963,12 @@ pub mod invitations {
 }
 
 pub mod notifications {
-    use ramp::prism::{
-        air::{Air, Instance, Instances, Name},
-        service::Service,
-    };
+    use pelican_chk::chk::{Air, Instance, Instances, Name};
+    use pelican_chk::ramp::prism::service::Service;
 
-    use crate::air::requests::{LoginRequest, RequestStatus};
+    use crate::air::{
+        invitations::PasswordInvitation, requests::{LoginRequest, RequestStatus}, sharing::LoginTransfer,
+    };
 
     pub struct RequestNotifications(Instances<LoginRequest>, Air);
     impl Service for RequestNotifications {
@@ -755,11 +979,24 @@ pub mod notifications {
             for request in requests.list().into_values() {
                 air.start::<RequestSubscription>(request);
             }
-            Self(requests, air)
+            RequestNotifications(requests, air)
         }
         async fn predicate(&mut self) -> Self::Predicate { self.0.next().await }
         async fn handle(&mut self, request: Self::Predicate) {
             self.1.start::<RequestSubscription>(request);
+        }
+    }
+
+    impl RequestNotifications {
+        pub fn has_unread(air: &Air) -> bool {
+            let me = air.me();
+            air.instances::<LoginRequest>().list().into_values().any(|instance| {
+                instance.confirmed().is_some_and(|request| request.needs_attention(me))
+            }) || air.instances::<LoginTransfer>().list().into_values().any(|instance| {
+                instance.confirmed().is_some_and(|transfer| transfer.needs_attention(me))
+            }) || air.instances::<PasswordInvitation>().list().into_values().any(|instance| {
+                instance.confirmed().is_some_and(|invitation| invitation.needs_attention(me))
+            })
         }
     }
 
@@ -773,13 +1010,13 @@ pub mod notifications {
         type Predicate = bool;
         async fn init(air: Air, request: Self::Init) -> Self {
             let me = air.me();
-            let enabled = Self::should_notify(&request.pending(), me);
+            let enabled = RequestSubscription::should_notify(&request.pending(), me);
             request.notify(enabled);
-            Self { request, me, enabled }
+            RequestSubscription {request, me, enabled}
         }
         async fn predicate(&mut self) -> bool {
             self.request.next().await;
-            Self::should_notify(&self.request.pending(), self.me)
+            RequestSubscription::should_notify(&self.request.pending(), self.me)
         }
         async fn handle(&mut self, enabled: bool) {
             if enabled != self.enabled {

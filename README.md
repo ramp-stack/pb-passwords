@@ -6,54 +6,51 @@ is **PB Passwords**.
 
 ## Source
 
-The app has five Rust source files:
+- `src/main.rs` launches the library through `pelican_chk::binary!(main)`, just like Orange.
+- `src/lib.rs` defines `PeanutButterPasswords`, implements `chk::App`, and registers
+  the app with `pelican_chk::run!`. Its page methods return `Activity`.
+- `src/air.rs` contains the AIR contracts, six-word password generator, sharing,
+  invitations, requests, and notifications. The contracts supply list items and selectors.
+- `src/logo.rs` finds and loads logos from the App/Website field.
 
-- `src/lib.rs`: CHK app setup, roots, theme, assets, and platform startup.
-- `src/ui.rs`: pages, native CHK forms/reviews, and contact/profile views.
-- `src/logo.rs`: website-logo discovery/loading, URL validation, and native link opening.
-- `src/air.rs`: private password storage, login sharing, password requests,
-  and request notifications.
-- `src/passphrase.rs`: random six-word password generation.
-
-The executable and platform libraries share `src/lib.rs`. Like Orange, startup
-uses `chk::Application` and implements `chk::App` directly.
-CHK is the only direct UI dependency. Contacts use CHK's existing `Profile`
-contract and profile editor, without a separate contact model or share counters.
+The only direct UI dependency is `pelican-chk`. The app uses its CHK re-export.
+Contacts use CHK's existing `Profile` contract and profile editor.
 
 ## Login flow
 
-**Add Password** opens a CHK form flow: App or website, Username, Password, Link,
-then Notes. Each page has one input. Back preserves earlier entries; the final
-Continue saves. Password is required, and field errors appear beside the input.
-Creating a login shows a success page with Done.
+**Add Password** generates a six-word password, adds it to the list, and opens
+its details immediately. No typing or confirmation is required. Going back
+keeps the generated password. If both Username and App/Website are blank, the
+list shows **Generated Password** with the password visible underneath. Adding
+either name removes the password from the list row.
 
-The details page's edit icon opens CHK's standard edit page, like a contact or
-group. All fields appear together. Save is enabled for valid changes and leaves
-the saved page open. CHK handles unsaved edits. A Delete Password CTA below the
-fields opens the existing deletion confirmation.
+The details page shows Username, Password, App/Website, and Notes in that order.
+Save applies edits. Share in the header uses the saved login. Delete Password
+below the fields opens a confirmation. Shared login previews are read-only.
 
-Generate and Paste sit on the Password page. Generate uses a dice icon and
-produces six lowercase words separated by single spaces. There are no character
-options. The dictionary is bundled locally; see
+Each field has Copy and Paste. Copy uses the current text, including unsaved edits.
+The Password field adds Generate on the same row. Each tap fills the field with
+six lowercase words separated by single spaces. You can edit them before saving.
+The dictionary is bundled locally. See
 [assets/wordlist-notes.md](assets/wordlist-notes.md).
 
 Passwords stay visible in forms and detail pages. Mobile uses the native keyboard.
-The Passwords header opens search across login names and usernames. Copy actions
-use CHK's standard clipboard handling.
+The Passwords header opens search across login names and usernames.
 
 ## Sharing and requests
 
-Add a contact by pasting or scanning their **Peanut Butter Name**. Contact pages
+Add a contact by pasting or scanning their **AirName**. Contact pages
 reuse CHK's profile setup and add Share and Request actions. The Profile tab uses
 CHK's standard My Profile page to edit your photo, username, and About Me, with
 your current avatar in the navigator.
-Your Peanut Butter Name has Copy and Show QR Code; the QR page's native Share
-action shares only that name.
+Tap your profile photo to choose one of ten illustrated characters or upload a photo.
+You can copy your AirName or show its QR code. The Share action on the QR page
+shares only your AirName.
 
 Share from a login to choose contacts, or from a contact to choose saved logins.
-Both use CHK's searchable selector and native review flow. Continue opens the
-review, then Continue shares the selected copies, and the illustrated **Shared!** page appears after AIR confirms
-all copies. CHK disables Continue while sending. Done returns to the original contact or login.
+Both use CHK's searchable selector. Continue opens the review, then Share sends
+the selected copies. The illustrated **Shared!** page appears after AIR confirms
+all copies. CHK disables submission while sending. Done returns home.
 
 **Share Link** on the contact picker creates an invitation for that login.
 The Requests page's **Create** bumper asks for the app or website first, then offers **Select Contact**
@@ -64,7 +61,7 @@ person selected. Sending a request or creating its link ends on an illustrated
 success page. Done returns to the tab's home page without reopening the request
 form. The link-created page has Copy, Show QR Code, and native Share actions;
 creating a link does not mean it has been delivered. Active login invitations and
-pending request links remain in Requests. Their `Display::cta()` actions reopen
+pending request links remain in Requests. Their `Display::data()` actions reopen
 the contact selector to share the same invitation with more people, or copy,
 show a QR code, and share its link through the native share sheet. Contact sharing
 queues the existing AIR invitation; it does not create a replacement invitation.
@@ -108,7 +105,8 @@ and macOS, with developer team `RYYG6X8WK7`. Piston retains the existing APNs
 configuration and App Store Connect record. No previous-name migration or data
 aliasing runs at startup.
 
-CHK routes password-sharing and request invitations using these matching URLs:
+The CHK app's `open_link` hook and pelican-chk route password-sharing and request
+invitations using these matching URLs:
 
 ```text
 https://therampstack.com/pb-passwords/invite.html#invite=<sender>.<id>.<token>
@@ -161,10 +159,21 @@ cargo build --locked --bin peanut-butter-passwords
 
 Development commands do not publish the app. Apple device builds require Xcode
 and signing credentials. CHK and Ramp use sibling path dependencies while developing these crates together.
-The canonical coding guide is `../ramp/STYLE_GUIDE.md`; its compact formatting
-rules take precedence over default rustfmt output. Platform code intentionally
-stays in `logo.rs`, and the shared executable/library entrypoint stays in `lib.rs`,
-as the project's chosen exceptions.
+Follow `../ramp/STYLE_GUIDE.md` for formatting and code organization.
+
+### Current CHK migration limitations
+
+- New passwords and edits appear locally while AIR confirms them in the background.
+  Deleting, sharing, and importing logins wait for confirmation before reporting success.
+- Website logos appear on the next page refresh after their download finishes.
+- The Requests tab badge catches up on navigation; PB-specific arrivals do not
+  refresh that badge while another tab is active.
+- Completing a request or invitation on another device updates its displayed
+  data but can leave its original action buttons visible until reopening it.
+  AIR still rejects invalid actions.
+- macOS does not deliver automatic invitation links through its current native
+  adapter. Use **Requests → Open** to paste or scan a link. iOS link routing is
+  wired through the existing app-link API.
 
 Piston supplies the iOS scene configuration for Maverick apps automatically.
 Maverick uses the local scene-capable winit fork; PB does not need its own scene
@@ -173,10 +182,9 @@ a launch crash, while an older windowing runtime leaves a blank screen.
 
 ## Assets
 
-Website logos are inferred from a saved link or a recognizable login name,
-including names such as “Ella's Gmail.” Logo requests omit passwords, usernames,
-and private URL paths. One peanut illustration is the fallback. Artwork remains
-on list rows; detail pages show the login data.
+Website logos come from a domain or recognizable name in App/Website, including
+names such as “Ella's Gmail.” Logo requests omit passwords, usernames, and
+private URL paths. The peanut illustration is the fallback on list rows.
 
 The app uses a dark theme, flat illustrations, a jar-vault app icon, and a
 peanut-butter wordmark. The asset map is in

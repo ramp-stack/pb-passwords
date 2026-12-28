@@ -11,7 +11,7 @@
         <key>CFBundleTypeRole</key><string>Viewer</string>
     </dict></array>
     <key>NSCameraUsageDescription</key>
-    <string>Scan a Peanut Butter Name QR code to share a login.</string>
+    <string>Scan an AirName QR code to share a login.</string>
     <key>CADisableMinimumFrameDurationOnPhone</key>
     <true/>
     <key>UILaunchStoryboardName</key>

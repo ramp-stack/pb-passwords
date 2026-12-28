@@ -4,8 +4,8 @@ The visual direction follows the flat illustrated list icons in Fig Files:
 solid color blocks, rounded silhouettes, a few simple detail strokes, and
 small dark circular badges. The app mark is a peanut-butter jar with a vault
 door on its label. Saved logins have one peanut illustration as their fallback.
-All artwork is original; no Fig Files assets were copied. No faces, key motifs,
-glossy 3D renders, or photorealistic food textures are bundled.
+The profile avatars take their colors and four-point stars from the jar wordmark.
+They use flat shapes and expressive faces inspired by 1960s animation.
 
 Palette: charcoal #151412, espresso #23211D, butter #E9BC7B, warm white #F6ECDD.
 
@@ -18,6 +18,8 @@ Palette: charcoal #151412, espresso #23211D, butter #E9BC7B, warm white #F6ECDD.
   The landscape wordmark places the original jar to the left of large cream
   “Passwords” lettering, with a smaller “Peanut Butter” line above. Lettering is outlined for crisp,
   font-independent rendering on the dark theme.
+- `resources/avatars` holds ten 256px PNG profile portraits. CHK uses the file
+  names as picker labels and crops the portraits into circles.
 - `resources/login-icons/peanut`: the single default login badge, SVG and 256px PNG.
 - `resources/illustrations/peanut-vault`: jar-vault empty-state artwork, SVG and PNG.
 - `resources/illustrations/login-saved`: jar vault and checkmark, SVG and PNG.
@@ -31,6 +33,6 @@ Palette: charcoal #151412, espresso #23211D, butter #E9BC7B, warm white #F6ECDD.
 
 The app loads the finished artwork directly.
 
-Saved logins use a logo from the identified website or its fixed official brand-image
-address when available. The peanut badge is the only fallback. Requests contain only
-the public image address, never login credentials, full labels, or the full saved link.
+Saved logins use the App/Website field to find a logo. The peanut badge is the
+only fallback. Logo requests use the public image address and omit credentials,
+full labels, and private paths.
