@@ -68,7 +68,7 @@ minimum_os = "17.0"
 info_plist = "ios/Info.plist"
 entitlements = "PBPasswords.entitlements"
 resources = ["ios/PeanutButterPasswordsLaunchScreen.storyboard", "ios/PeanutButterPasswordsLaunchMark.png"]
-build_number = "5"
+build_number = "6"
 
 [package.metadata.piston.notifications]
 enabled = true
@@ -97,5 +97,5 @@ identity = "023c8a09189d12e0755e224a9e8a6af15b21186758aef12e65b0231757dd3bdee0"
 [package.metadata.piston.testflight]
 app_id = "6829482410"
 version = "0.1.0"
-build_number = "5"
-state = "complete"
+build_number = "6"
+state = "uploaded"

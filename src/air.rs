@@ -131,12 +131,11 @@ pub mod storage {
         }
     }
     impl PasswordContract {
-        pub fn rows(ctx: &Context, open: Option<fn(&Context, String) -> Activity>) -> Vec<ListItem> {
+        pub fn rows(ctx: &Context, logos: &SiteLogos, open: Option<fn(&Context, String) -> Activity>) -> Vec<ListItem> {
             let store = PasswordStore::new(&ctx.air());
             let passwords = store.0.pending();
             let mut entries: Vec<_> = passwords.records.values().collect();
             entries.sort_by_cached_key(|entry| entry.label().to_lowercase());
-            let logos = SiteLogos::for_context(ctx);
             let fallback = Entry::peanut();
             entries.into_iter().map(|entry| {
                 let icon = logos.get(&entry.title).unwrap_or_else(|| fallback.clone());
@@ -374,6 +373,7 @@ pub mod requests {
     use std::{collections::BTreeSet, fmt};
 
     use crate::air::storage::{Entry, PasswordContract, PasswordStore};
+    use crate::logo::SiteLogos;
 
     pub static REQUEST_IMAGE: &[u8] = include_bytes!("../resources/illustrations/password-request.png");
     static MAX_RESPONSES: usize = 32;
@@ -497,11 +497,11 @@ pub mod requests {
         }
     }
     impl LoginRequest {
-        pub fn selector(ctx: &Context) -> Get {
-            Get::select("Passwords", PasswordContract::rows(ctx, None), 1..=MAX_RESPONSES, vec![])
+        pub fn selector(ctx: &Context, logos: &SiteLogos) -> Get {
+            Get::select("Passwords", PasswordContract::rows(ctx, logos, None), 1..=MAX_RESPONSES, vec![])
         }
 
-        pub fn rows(ctx: &Context, open: fn(&Context, Instance<LoginRequest>) -> Activity) -> (Vec<ListItem>, Vec<ListItem>) {
+        pub fn rows(ctx: &Context, open: impl Fn(&Context, Instance<LoginRequest>) -> Activity + Clone + 'static) -> (Vec<ListItem>, Vec<ListItem>) {
             let air = ctx.air();
             let me = air.me();
             let mut requests: Vec<_> = air.instances::<LoginRequest>().list().into_values()
@@ -521,7 +521,7 @@ pub mod requests {
                 let (peer, rows) = if request.recipient == me {
                     (request.requester, &mut incoming)
                 } else {(request.recipient, &mut sent)};
-                let opened = instance.clone();
+                let (opened, open) = (instance.clone(), open.clone());
                 let name = Profile::username(&air, peer);
                 rows.push(ListItem {
                     id: instance.id(), title: request.title(),
@@ -762,7 +762,7 @@ pub mod invitations {
                 && link.1.to_string() == id && link.2.to_string() == token).then_some(link)
         }
 
-        pub fn rows(ctx: &Context, open: fn(&Context, Instance<PasswordInvitation>) -> Activity) -> Vec<ListItem> {
+        pub fn rows(ctx: &Context, open: impl Fn(&Context, Instance<PasswordInvitation>) -> Activity + Clone + 'static) -> Vec<ListItem> {
             let air = ctx.air();
             let me = air.me();
             let image = Image::read(REQUEST_IMAGE).unwrap();
@@ -774,7 +774,7 @@ pub mod invitations {
                     if matches!(&*invitation, PasswordInvitation::Request {..})
                         && invitation.answered() {return None;}
                 } else if invitation.status(me) != TransferStatus::Pending {return None;}
-                let opened = instance.clone();
+                let (opened, open) = (instance.clone(), open.clone());
                 Some(ListItem {
                     id: instance.id(), title: invitation.title().into(),
                     subtitle: Some(if sender == me {"Anyone with the link".into()} else {

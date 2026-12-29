@@ -1,5 +1,5 @@
 use image::io::Reader as ImageReader;
-use pelican_chk::{chk::{Context, Image}, ramp::maverick_os::Pixel};
+use pelican_chk::{chk::Image, ramp::maverick_os::Pixel};
 use url::Url;
 
 use std::{
@@ -34,13 +34,6 @@ impl Default for SiteLogos {
     }
 }
 impl SiteLogos {
-    pub fn for_context(ctx: &Context) -> SiteLogos {
-        if let Some(logos) = ctx.resource::<SiteLogos>() {return logos;}
-        let logos = SiteLogos::default();
-        ctx.set_resource(logos.clone());
-        logos
-    }
-
     // Only saved logins trigger lookups; incoming shares keep local artwork.
     pub fn get(&self, name: &str) -> Option<Image> {
         let domain = SiteLogos::domain_for(name)?;

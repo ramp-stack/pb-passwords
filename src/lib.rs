@@ -9,6 +9,7 @@ use air::{
     storage::{Entry, PasswordContract, PasswordStore},
 };
 mod logo;
+use logo::SiteLogos;
 
 static SHARED: &[u8] = include_bytes!("../resources/illustrations/passwords-shared.png");
 static SAVED: &[u8] = include_bytes!("../resources/illustrations/login-saved.png");
@@ -16,38 +17,43 @@ static REQUEST_SENT: &[u8] = include_bytes!("../resources/illustrations/request-
 
 pelican_chk::run!(PeanutButterPasswords);
 
-pub struct PeanutButterPasswords;
+#[derive(Clone, Default)]
+pub struct PeanutButterPasswords {
+    logos: SiteLogos,
+}
 
 impl App for PeanutButterPasswords {
     fn name() -> String {"Peanut Butter Passwords".into()}
 
     fn appearance() -> Appearance {Appearance::Dark(Color::from_hex("#E9BC7B", 255))}
 
-    fn roots(ctx: &Context) -> Vec<Root> {
+    fn roots(&self, ctx: &Context) -> Vec<Root> {
         let air = ctx.air();
         air.start::<RequestNotifications>(());
         vec![
-            Root::general("Passwords", "credential", false, PeanutButterPasswords::home(ctx)),
-            Root::general("Contacts", "group", false, PeanutButterPasswords::contacts(ctx)),
-            Root::general(
-                "Requests", "send", RequestNotifications::has_unread(&air),
-                PeanutButterPasswords::requests_page(ctx),
-            ),
-            Root::identity("Profile", air.me(), false, PeanutButterPasswords::profile(ctx, air.me())),
+            Root::general("Passwords", "credential", false, self.home(ctx)),
+            Root::general("Contacts", "group", false, self.contacts(ctx)),
+            Root::general("Requests", "send", RequestNotifications::has_unread(&air), self.requests_page(ctx)),
+            Root::identity("Profile", air.me(), false, self.profile(ctx, air.me())),
         ]
     }
 
-    fn open_link(value: &str) -> Option<Action> {
+    fn open_link(&self, value: &str) -> Option<Action> {
         let link = PasswordInvitation::parse(value)?;
-        Some(Action::run_async("Open invitation", move |ctx| async move {
-            let invitation = PasswordInvitation::receive(ctx.air(), link).await?;
-            Ok(Outcome::Open(PeanutButterPasswords::invitation_page(&ctx, invitation)))
+        let app = self.clone();
+        Some(Action::run_async("Open invitation", move |ctx| {
+            let app = app.clone();
+            async move {
+                let invitation = PasswordInvitation::receive(ctx.air(), link).await?;
+                Ok(Outcome::Open(app.invitation_page(&ctx, invitation)))
+            }
         }))
     }
 }
 
 impl PeanutButterPasswords {
-    fn home(ctx: &Context) -> Activity {
+    fn home(&self, ctx: &Context) -> Activity {
+        let logos = self.logos.clone();
         Activity::view(
             Some(Action::run("Add password", |ctx| {
                 let id = PasswordStore::new(&ctx.air()).create()?;
@@ -55,14 +61,15 @@ impl PeanutButterPasswords {
             })),
             None,
             Some(vec![ctx.air().instances::<PasswordContract>().watch_all()]),
-            |ctx| {
-                let search = Action::run("Search", |ctx| Ok(Outcome::Open(Activity::search(
+            move |ctx| {
+                let search_logos = logos.clone();
+                let search = Action::run("Search", move |ctx| Ok(Outcome::Open(Activity::search(
                     "Passwords", "Search passwords",
-                    PasswordContract::rows(ctx, Some(PeanutButterPasswords::details)),
+                    PasswordContract::rows(ctx, &search_logos, Some(PeanutButterPasswords::details)),
                     Some("No matching passwords.".into()),
                 ))));
                 ("Passwords".into(), Some(("search".into(), search, false)), vec![Display::list(
-                    PasswordContract::rows(ctx, Some(PeanutButterPasswords::details)),
+                    PasswordContract::rows(ctx, &logos, Some(PeanutButterPasswords::details)),
                     Some("No passwords yet.\nAdd your first password.".into()),
                 )])
             },
@@ -135,30 +142,34 @@ impl PeanutButterPasswords {
         })), Some(Action::Cancel), None, |_| ("Delete password?".into(), None, vec![]))
     }
 
-    fn contacts(ctx: &Context) -> Activity {
-        let new_contact = PeanutButterPasswords::new_contact(ctx, |ctx, name| {
-            Ok(Outcome::Open(PeanutButterPasswords::profile(ctx, name)))
+    fn contacts(&self, ctx: &Context) -> Activity {
+        let app = self.clone();
+        let new_contact = PeanutButterPasswords::new_contact(ctx, move |ctx, name| {
+            Ok(Outcome::Open(app.profile(ctx, name)))
         });
+        let app = self.clone();
+        let profile = move |ctx: &Context, name| app.profile(ctx, name);
         Activity::view(
             Some(Action::open("New contact", "add_user", new_contact)), None,
             Some(vec![
                 ctx.air().instances::<Profile>().watch_all(),
                 ctx.air().instances::<profile::PublicProfile>().watch_all(),
             ]),
-            |ctx| {
-                let search = Action::run("Search", |ctx| Ok(Outcome::Open(Activity::search(
+            move |ctx| {
+                let open = profile.clone();
+                let search = Action::run("Search", move |ctx| Ok(Outcome::Open(Activity::search(
                     "Contacts", "Search contacts",
-                    Profile::search_items(ctx, PeanutButterPasswords::profile), None,
+                    Profile::search_items(ctx, open.clone()), None,
                 ))));
                 ("Contacts".into(), Some(("search".into(), search, false)), vec![Display::list(
-                    Profile::contact_items(ctx, PeanutButterPasswords::profile),
+                    Profile::contact_items(ctx, profile.clone()),
                     Some("No contacts yet.\nAdd a contact to share passwords.".into()),
                 )])
             },
         )
     }
 
-    fn profile(ctx: &Context, name: Name) -> Activity {
+    fn profile(&self, ctx: &Context, name: Name) -> Activity {
         let sources = Some(vec![
             ctx.air().instances::<Profile>().watch_all(),
             ctx.air().instances::<profile::PublicProfile>().watch_all(),
@@ -184,16 +195,16 @@ impl PeanutButterPasswords {
                 ])
             }, |ctx, values| Profile::save(ctx, ctx.air().me(), values));
         }
+        let app = self.clone();
         Activity::view(None, None, sources, move |ctx| {
             let profile = Profile::get(ctx, name);
             let avatar = profile.avatar_image();
+            let app = app.clone();
             (profile.username, None, vec![
                 Display::avatar(avatar, "profile", None),
                 Display::data("Passwords", "", vec![
                     ("send", Action::run("Share", move |ctx| {
-                        Ok(Outcome::Open(PeanutButterPasswords::choose_logins(
-                            ctx, ShareFrom::Contact(name),
-                        )))
+                        Ok(Outcome::Open(app.choose_logins(ctx, ShareFrom::Contact(name))))
                     })),
                     ("credential", Action::run("Request", move |_| {
                         Ok(Outcome::Open(PeanutButterPasswords::request_form(Some(name))))
@@ -209,7 +220,7 @@ impl PeanutButterPasswords {
         })
     }
 
-    fn new_contact(ctx: &Context, finish: fn(&Context, Name) -> Result<Outcome, String>) -> Activity {
+    fn new_contact(ctx: &Context, finish: impl Fn(&Context, Name) -> Result<Outcome, String> + Clone + 'static) -> Activity {
         let resolve = |ctx: &Context, value: &str| {
             let name = value.trim().parse().map_err(|_| "Enter a valid AirName.")?;
             Profile::validate_contact(ctx, name)
@@ -228,7 +239,7 @@ impl PeanutButterPasswords {
             Ok(Outcome::None)
         };
         let scan = Activity::collect(
-            "Scan QR code", vec![Get::scan_qr("", Some(validate.clone()))], None, add,
+            "Scan QR code", vec![Get::scan_qr("", Some(validate.clone()))], None, add.clone(),
         );
         Activity::collect("New contact", vec![Get::string("", true,
             vec![Action::Paste, Action::open("Scan QR code", "qr_code", scan)], Some(validate),
@@ -255,8 +266,8 @@ impl PeanutButterPasswords {
         })
     }
 
-    fn choose_logins(ctx: &Context, source: ShareFrom) -> Activity {
-        Activity::collect("Choose passwords", vec![LoginRequest::selector(ctx)], None, move |ctx, values| {
+    fn choose_logins(&self, ctx: &Context, source: ShareFrom) -> Activity {
+        Activity::collect("Choose passwords", vec![LoginRequest::selector(ctx, &self.logos)], None, move |ctx, values| {
             let entries = PasswordStore::new(&ctx.air()).selected(values[0].select())?;
             let (recipients, invitation) = match &source {
                 ShareFrom::Contact(name) => (vec![*name], None),
@@ -344,7 +355,7 @@ impl PeanutButterPasswords {
                 let air = ctx.air();
                 let entry = PasswordStore::new(&air).entry(&id)?;
                 let invitation = PasswordInvitation::share(&air, entry).await?;
-                Ok(Outcome::Open(PeanutButterPasswords::invitation_page(&ctx, invitation)))
+                Ok(Outcome::Open(PeanutButterPasswords::own_invitation(&ctx, invitation, None)))
             }
         })), None, None, move |_| ("Share link".into(), None, vec![
             Display::data("Login", label.clone(), vec![]),
@@ -368,7 +379,7 @@ impl PeanutButterPasswords {
         ]))
     }
 
-    fn receive_link() -> Activity {
+    fn receive_link(&self) -> Activity {
         let validate: ValidateFn = Rc::new(|value| {
             if let Value::String(value) = value {
                 PasswordInvitation::parse(value).ok_or("Enter a valid invitation link.")?;
@@ -377,14 +388,17 @@ impl PeanutButterPasswords {
         });
         let scan = Activity::collect("Scan QR code", vec![Get::scan_qr("", Some(validate.clone()))],
             None, |_, _| Ok(Outcome::None));
+        let app = self.clone();
         Activity::collect_async("Open invitation", vec![Get::string("Invite link", true,
             vec![Action::Paste, Action::open("Scan QR code", "qr_code", scan)], Some(validate))],
-            None, |ctx, values| async move {
-                if let Value::String(value) = &values[0] {
-                    return PeanutButterPasswords::open_link(value).ok_or("Enter a valid invitation link.")?
-                        .execute(&ctx).await;
+            None, move |ctx, values| {
+                let app = app.clone();
+                async move {
+                    if let Value::String(value) = &values[0] {
+                        return app.open_link(value).ok_or("Enter a valid invitation link.")?.execute(&ctx).await;
+                    }
+                    Ok(Outcome::None)
                 }
-                Ok(Outcome::None)
             },
         )
     }
@@ -469,7 +483,7 @@ impl PeanutButterPasswords {
         ]))
     }
 
-    fn invitation_page(ctx: &Context, instance: Instance<PasswordInvitation>) -> Activity {
+    fn invitation_page(&self, ctx: &Context, instance: Instance<PasswordInvitation>) -> Activity {
         let invitation = instance.confirmed().unwrap();
         if invitation.deleted() {
             return Activity::view(Some(Action::Done), None, None, |_| (
@@ -491,7 +505,8 @@ impl PeanutButterPasswords {
         }
         let (accepting, declining, viewing) = (instance.clone(), instance.clone(), instance.clone());
         let accept = if request {
-            Action::run("Accept", move |ctx| Ok(Outcome::Open(PeanutButterPasswords::choose_logins(
+            let app = self.clone();
+            Action::run("Accept", move |ctx| Ok(Outcome::Open(app.choose_logins(
                 ctx, ShareFrom::Invitation(accepting.clone()),
             ))))
         } else {
@@ -535,11 +550,12 @@ impl PeanutButterPasswords {
         })
     }
 
-    fn requests_page(ctx: &Context) -> Activity {
+    fn requests_page(&self, ctx: &Context) -> Activity {
         let air = ctx.air();
+        let app = self.clone();
         Activity::view(
             Some(Action::open("Create", "add", PeanutButterPasswords::request_form(None))),
-            Some(Action::open("Open", "link", PeanutButterPasswords::receive_link())),
+            Some(Action::open("Open", "link", self.receive_link())),
             Some(vec![
                 air.instances::<LoginRequest>().watch_all(),
                 air.instances::<LoginTransfer>().watch_all(),
@@ -547,12 +563,16 @@ impl PeanutButterPasswords {
                 air.instances::<Profile>().watch_all(),
                 air.instances::<profile::PublicProfile>().watch_all(),
             ]),
-            |ctx| {
-                let (incoming, sent) = LoginRequest::rows(ctx, PeanutButterPasswords::request_details);
+            move |ctx| {
+                let requests = app.clone();
+                let (incoming, sent) = LoginRequest::rows(ctx, move |ctx, request| requests.request_details(ctx, request));
+                let invitations = app.clone();
                 let sections = [
                     ("Received logins", LoginTransfer::rows(ctx, PeanutButterPasswords::incoming)),
                     ("Received", incoming), ("Sent", sent),
-                    ("Invitations", PasswordInvitation::rows(ctx, PeanutButterPasswords::invitation_page)),
+                    ("Invitations", PasswordInvitation::rows(ctx, move |ctx, invitation| {
+                        invitations.invitation_page(ctx, invitation)
+                    })),
                 ].into_iter().filter(|(_, rows)| !rows.is_empty())
                     .map(|(title, rows)| (title.into(), rows)).collect();
                 ("Requests".into(), None, vec![Display::sectioned_list(
@@ -611,7 +631,7 @@ impl PeanutButterPasswords {
         })
     }
 
-    fn request_details(ctx: &Context, instance: Instance<LoginRequest>) -> Activity {
+    fn request_details(&self, ctx: &Context, instance: Instance<LoginRequest>) -> Activity {
         let (incoming, status, saved) = {
             let request = instance.pending();
             (request.recipient == ctx.air().me(), request.status, request.response_saved)
@@ -630,11 +650,12 @@ impl PeanutButterPasswords {
         });
         let (primary, secondary) = if incoming && status != RequestStatus::Denied {
             let (accepted, denied) = (instance.clone(), instance.clone());
+            let app = self.clone();
             (Some(Action::run_async("Accept", move |ctx| {
-                let mut request = accepted.clone();
+                let (app, mut request) = (app.clone(), accepted.clone());
                 async move {
                     LoginRequest::accept(&ctx.air(), &mut request).await?;
-                    Ok(Outcome::Open(PeanutButterPasswords::select_response(&ctx, request)))
+                    Ok(Outcome::Open(app.select_response(&ctx, request)))
                 }
             })), Some(Action::run_async("Deny", move |ctx| {
                 let mut request = denied.clone();
@@ -681,8 +702,8 @@ impl PeanutButterPasswords {
         })
     }
 
-    fn select_response(ctx: &Context, instance: Instance<LoginRequest>) -> Activity {
-        Activity::collect_async("Choose passwords", vec![LoginRequest::selector(ctx)], None, move |ctx, values| {
+    fn select_response(&self, ctx: &Context, instance: Instance<LoginRequest>) -> Activity {
+        Activity::collect_async("Choose passwords", vec![LoginRequest::selector(ctx, &self.logos)], None, move |ctx, values| {
             let mut request = instance.clone();
             async move {
                 let air = ctx.air();
