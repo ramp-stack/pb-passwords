@@ -92,20 +92,14 @@ impl PeanutButterPasswords {
                 });
                 let mut items = Vec::new();
                 for (index, (label, text, limit)) in entry.fields().into_iter().enumerate() {
-                    let mut actions = vec![
-                        Action::text_input("Copy", "copy", |ctx, text| {
-                            if !text.is_empty() {ctx.hardware.set_clipboard(&Data::Text(text));}
-                            None
-                        }),
-                        Action::Paste,
-                    ];
+                    let mut actions = vec![Action::Copy(None), Action::Paste];
                     if index == 1 {
-                        actions.push(Action::text_input("Generate", "infinite", |_, _| {
-                            Some(Entry::generate_password())
+                        actions.push(Action::run_with_icon("Generate", "infinite", |_| {
+                            Ok(Outcome::Paste(Value::Text(Entry::generate_password())))
                         }));
                     }
                     let validate: ValidateFn = Rc::new(move |value| {
-                        if let Value::String(value) = value && value.len() > limit {
+                        if let Value::Text(value) = value && value.len() > limit {
                             return Err(format!("Use {limit} characters or fewer."));
                         }
                         Ok(())
@@ -125,7 +119,7 @@ impl PeanutButterPasswords {
                 let mut entry = store.entry(&saved_id)?;
                 let fields = [&mut entry.username, &mut entry.password, &mut entry.title, &mut entry.notes];
                 for (target, value) in fields.into_iter().zip(values) {
-                    if let Value::String(value) = value {*target = value.clone();}
+                    if let Value::Text(value) = value {*target = value.clone();}
                 }
                 store.save(entry)
             },
@@ -227,11 +221,11 @@ impl PeanutButterPasswords {
         };
         let app = ctx.clone();
         let validate: ValidateFn = Rc::new(move |value| {
-            if let Value::String(value) = value {resolve(&app, value)?;}
+            if let Value::Text(value) = value {resolve(&app, value)?;}
             Ok(())
         });
         let add = move |ctx: &Context, values: &[Value]| {
-            if let Value::String(value) = &values[0] {
+            if let Value::Text(value) = &values[0] {
                 let name = resolve(ctx, value)?;
                 Profile::get(ctx, name);
                 return finish(ctx, name);
@@ -381,7 +375,7 @@ impl PeanutButterPasswords {
 
     fn receive_link(&self) -> Activity {
         let validate: ValidateFn = Rc::new(|value| {
-            if let Value::String(value) = value {
+            if let Value::Text(value) = value {
                 PasswordInvitation::parse(value).ok_or("Enter a valid invitation link.")?;
             }
             Ok(())
@@ -394,7 +388,7 @@ impl PeanutButterPasswords {
             None, move |ctx, values| {
                 let app = app.clone();
                 async move {
-                    if let Value::String(value) = &values[0] {
+                    if let Value::Text(value) = &values[0] {
                         return app.open_link(value).ok_or("Enter a valid invitation link.")?.execute(&ctx).await;
                     }
                     Ok(Outcome::None)
@@ -567,24 +561,24 @@ impl PeanutButterPasswords {
                 let requests = app.clone();
                 let (incoming, sent) = LoginRequest::rows(ctx, move |ctx, request| requests.request_details(ctx, request));
                 let invitations = app.clone();
-                let sections = [
-                    ("Received logins", LoginTransfer::rows(ctx, PeanutButterPasswords::incoming)),
-                    ("Received", incoming), ("Sent", sent),
-                    ("Invitations", PasswordInvitation::rows(ctx, move |ctx, invitation| {
-                        invitations.invitation_page(ctx, invitation)
-                    })),
-                ].into_iter().filter(|(_, rows)| !rows.is_empty())
-                    .map(|(title, rows)| (title.into(), rows)).collect();
-                ("Requests".into(), None, vec![Display::sectioned_list(
-                    sections, Some("No requests yet.\nYou can make one below.".into()),
-                )])
+                ("Requests".into(), None, vec![Display::List {
+                    sections: vec![
+                        (Some("Received logins".into()), LoginTransfer::rows(ctx, PeanutButterPasswords::incoming)),
+                        (Some("Received".into()), incoming),
+                        (Some("Sent".into()), sent),
+                        (Some("Invitations".into()), PasswordInvitation::rows(ctx, move |ctx, invitation| {
+                            invitations.invitation_page(ctx, invitation)
+                        })),
+                    ],
+                    empty: Some("No requests yet.\nYou can make one below.".into()),
+                }])
             },
         )
     }
 
     fn request_form(recipient: Option<Name>) -> Activity {
         let mut inputs = vec![Get::string("App or website", true, vec![], Some(Rc::new(|value| {
-            if let Value::String(subject) = value {LoginRequest::validate_subject(subject)?;}
+            if let Value::Text(subject) = value {LoginRequest::validate_subject(subject)?;}
             Ok(())
         })))];
         if recipient.is_none() {
@@ -594,7 +588,7 @@ impl PeanutButterPasswords {
             ]));
         }
         Activity::collect("Request password", inputs, None, move |ctx, values| {
-            if let Value::String(subject) = &values[0] {
+            if let Value::Text(subject) = &values[0] {
                 let subject = LoginRequest::validate_subject(subject)?;
                 return Ok(Outcome::Open(if recipient.is_none() && values[1].choice() == 1 {
                     PeanutButterPasswords::request_link(subject)
